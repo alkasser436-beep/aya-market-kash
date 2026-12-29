@@ -13,11 +13,14 @@ import {
   PRODUCT_CATEGORIES,
   type AppSettings,
   type BarcodeFormat,
+  type BarcodeStatus,
   type Currency,
   type PendingScan,
+  type PriceHistoryEntry,
   type Product,
   type VisionProductResult,
 } from '../types';
+import { localizeCategory, STRINGS } from '../i18n/translations';
 import { formatLbp, formatUsd, getDualPrices } from '../utils/currency';
 import { generateUniqueBarcode } from '../utils/barcode';
 import { BarcodeSvg } from './BarcodeSvg';
@@ -80,10 +83,14 @@ export const ProductModal: React.FC<ProductModalProps> = ({
   onSave,
   onSavePendingScan,
 }) => {
+  const lang = settings.language || 'ar';
+  const t = STRINGS[lang];
   const [name, setName] = useState('');
   const [flavor, setFlavor] = useState('');
   const [size, setSize] = useState('');
+  const [details, setDetails] = useState('');
   const [barcode, setBarcode] = useState('');
+  const [barcodeStatus, setBarcodeStatus] = useState<BarcodeStatus>('verified');
   const [barcodeFormat, setBarcodeFormat] = useState<BarcodeFormat>(
     settings.labelSettings?.barcodeFormat || 'EAN13'
   );
@@ -141,7 +148,12 @@ export const ProductModal: React.FC<ProductModalProps> = ({
       setName(editingProduct.name);
       setFlavor(editingProduct.flavor);
       setSize(editingProduct.size);
+      setDetails(editingProduct.details || '');
       setBarcode(editingProduct.barcode);
+      setBarcodeStatus(
+        editingProduct.barcodeStatus ||
+          (editingProduct.barcode.trim() ? 'verified' : 'pending_barcode')
+      );
       setCategory(editingProduct.category || PRODUCT_CATEGORIES[0]);
       setStock(String(editingProduct.stock));
       setCostPrice(editingProduct.costPrice > 0 ? String(editingProduct.costPrice) : '');
@@ -153,7 +165,9 @@ export const ProductModal: React.FC<ProductModalProps> = ({
       setName(prefill?.name || '');
       setFlavor('');
       setSize('');
+      setDetails('');
       setBarcode(prefill?.barcode || '');
+      setBarcodeStatus(prefill?.barcode ? 'verified' : 'pending_barcode');
       setCategory(PRODUCT_CATEGORIES[0]);
       setStock('');
       setCostPrice('');
@@ -209,7 +223,11 @@ export const ProductModal: React.FC<ProductModalProps> = ({
     setPreviewDataUrl(null);
 
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      setCameraError('الكاميرا غير مدعومة في هذا المتصفح. يمكنك رفع صورة من جهازك.');
+      setCameraError(
+        lang === 'ar'
+          ? 'الكاميرا غير مدعومة في هذا المتصفح. يمكنك رفع صورة من جهازك.'
+          : 'Camera is not supported in this browser. You can upload an image instead.'
+      );
       return;
     }
 
@@ -227,7 +245,11 @@ export const ProductModal: React.FC<ProductModalProps> = ({
         }
       }, 30);
     } catch {
-      setCameraError('تعذر الوصول إلى الكاميرا. يرجى السماح بالصلاحية من المتصفح أو رفع صورة من الجهاز.');
+      setCameraError(
+        lang === 'ar'
+          ? 'تعذر الوصول إلى الكاميرا. يرجى السماح بالصلاحية من المتصفح أو رفع صورة من الجهاز.'
+          : 'Unable to access camera. Please grant browser permission or upload an image.'
+      );
       setCameraActive(false);
     }
   };
@@ -251,13 +273,21 @@ export const ProductModal: React.FC<ProductModalProps> = ({
     if (isOnline) {
       await analyzeImage(dataUrl, 'image/jpeg');
     } else {
-      setVisionError('أنت غير متصل بالإنترنت حالياً. يمكنك حفظ الصورة لتحليلها لاحقاً أو إدخال البيانات يدوياً.');
+      setVisionError(
+        lang === 'ar'
+          ? 'أنت غير متصل بالإنترنت حالياً. يمكنك حفظ الصورة لتحليلها لاحقاً أو إدخال البيانات يدوياً.'
+          : 'You are offline. Save the image for later analysis or enter details manually.'
+      );
     }
   };
 
   const handleFileSelected = async (file: File) => {
     if (!file.type.startsWith('image/')) {
-      setVisionError('يرجى اختيار ملف صورة صالح (JPG, PNG, WEBP).');
+      setVisionError(
+        lang === 'ar'
+          ? 'يرجى اختيار ملف صورة صالح (JPG, PNG, WEBP).'
+          : 'Please choose a valid image file (JPG, PNG, WEBP).'
+      );
       return;
     }
     setVisionError('');
@@ -274,7 +304,11 @@ export const ProductModal: React.FC<ProductModalProps> = ({
       if (isOnline) {
         await analyzeImage(base64, mimeType);
       } else {
-        setVisionError('أنت غير متصل بالإنترنت حالياً. يمكنك حفظ الصورة للتحليل لاحقاً عند عودة الاتصال.');
+        setVisionError(
+          lang === 'ar'
+            ? 'أنت غير متصل بالإنترنت حالياً. يمكنك حفظ الصورة للتحليل لاحقاً عند عودة الاتصال.'
+            : 'You are offline. You can save the image to analyze later when online.'
+        );
       }
     };
     reader.readAsDataURL(file);
@@ -296,27 +330,40 @@ export const ProductModal: React.FC<ProductModalProps> = ({
       const payload = (await res.json()) as Partial<VisionProductResult> & { error?: string };
 
       if (!res.ok) {
-        setVisionError(payload.error || 'تعذر تحليل الصورة. يمكنك إدخال البيانات يدوياً أو إعادة المحاولة.');
+        setVisionError(
+          payload.error ||
+            (lang === 'ar'
+              ? 'تعذر تحليل الصورة. يمكنك إدخال البيانات يدوياً أو إعادة المحاولة.'
+              : 'Could not analyze image. You can enter details manually or try again.')
+        );
         return;
       }
 
       if (payload.name) setName(payload.name);
       if (payload.flavor !== undefined) setFlavor(payload.flavor);
       if (payload.size !== undefined) setSize(payload.size);
-      if (payload.barcode) setBarcode(payload.barcode);
+      if (payload.details) setDetails(payload.details);
+      if (payload.barcode) {
+        setBarcode(payload.barcode);
+        setBarcodeStatus('verified');
+      }
       if (payload.category) setCategory(payload.category);
 
       const parts = [
-        payload.name ? `المنتج: ${payload.name}` : '',
-        payload.flavor ? `النكهة: ${payload.flavor}` : '',
-        payload.size ? `الحجم: ${payload.size}` : '',
-        payload.barcode ? `الباركود: ${payload.barcode}` : '',
+        payload.name ? `${lang === 'ar' ? 'المنتج' : 'Product'}: ${payload.name}` : '',
+        payload.flavor ? `${lang === 'ar' ? 'النكهة' : 'Flavor'}: ${payload.flavor}` : '',
+        payload.size ? `${lang === 'ar' ? 'الحجم' : 'Size'}: ${payload.size}` : '',
+        payload.barcode ? `${lang === 'ar' ? 'الباركود' : 'Barcode'}: ${payload.barcode}` : '',
       ].filter(Boolean);
 
       setVisionSuccess(
         parts.length > 0
-          ? `تمت قراءة العبوة بنجاح (${parts.join(' · ')}). أكمل الكمية والسعر ثم اضغط Enter.`
-          : 'تم تحليل الصورة. يرجى مراجعة الحقول وإكمال الكمية والسعر.'
+          ? lang === 'ar'
+            ? `تمت قراءة العبوة بنجاح (${parts.join(' · ')}). أكمل الكمية والسعر ثم اضغط Enter.`
+            : `Package scanned (${parts.join(' · ')}). Complete quantity & price, then press Enter.`
+          : lang === 'ar'
+          ? 'تم تحليل الصورة. يرجى مراجعة الحقول وإكمال الكمية والسعر.'
+          : 'Image analyzed. Please review fields and fill in quantity & price.'
       );
 
       // Move cursor directly to stock quantity field for rapid data entry!
@@ -326,7 +373,9 @@ export const ProductModal: React.FC<ProductModalProps> = ({
       }, 100);
     } catch {
       setVisionError(
-        'تعذر الاتصال بخدمة تحليل الصور. يمكنك حفظ الصورة محلياً لتحليلها عند عودة الإنترنت أو الإدخال يدوياً.'
+        lang === 'ar'
+          ? 'تعذر الاتصال بخدمة تحليل الصور. يمكنك حفظ الصورة محلياً لتحليلها عند عودة الإنترنت أو الإدخال يدوياً.'
+          : 'Could not reach image analysis service. Save locally for later or enter details manually.'
       );
     } finally {
       setAnalyzing(false);
@@ -356,30 +405,70 @@ export const ProductModal: React.FC<ProductModalProps> = ({
 
     const cleanName = name.trim();
     if (!cleanName) {
-      setFormError('يرجى إدخال اسم المنتج.');
+      setFormError(lang === 'ar' ? 'يرجى إدخال اسم المنتج.' : 'Please enter the product name.');
       nameInputRef.current?.focus();
       return;
     }
 
     if (saleNum <= 0) {
-      setFormError('يرجى إدخال سعر بيع أكبر من صفر.');
+      setFormError(
+        lang === 'ar' ? 'يرجى إدخال سعر بيع أكبر من صفر.' : 'Please enter a sale price greater than zero.'
+      );
       return;
     }
 
     const stockNum = Math.max(0, parseInt(stock, 10) || 0);
     const now = Date.now();
+    const trimmedBarcode = barcode.trim();
+    const nextBarcodeStatus: BarcodeStatus = trimmedBarcode
+      ? barcodeStatus === 'generated'
+        ? 'generated'
+        : 'verified'
+      : 'pending_barcode';
+
+    let nextHistory: PriceHistoryEntry[] = editingProduct?.priceHistory
+      ? [...editingProduct.priceHistory]
+      : [];
+
+    if (editingProduct) {
+      const priceChanged =
+        editingProduct.costPrice !== costNum ||
+        editingProduct.costCurrency !== costCurrency ||
+        editingProduct.salePrice !== saleNum ||
+        editingProduct.saleCurrency !== saleCurrency;
+
+      if (priceChanged) {
+        nextHistory.unshift({
+          at: now,
+          exchangeRate: settings.exchangeRate,
+          oldCostPrice: editingProduct.costPrice,
+          oldCostCurrency: editingProduct.costCurrency,
+          newCostPrice: costNum,
+          newCostCurrency: costCurrency,
+          oldSalePrice: editingProduct.salePrice,
+          oldSaleCurrency: editingProduct.saleCurrency,
+          newSalePrice: saleNum,
+          newSaleCurrency: saleCurrency,
+          source: 'desktop',
+        });
+      }
+    }
+
     const product: Product = {
       id: editingProduct?.id || `prod_${now}_${Math.random().toString(36).slice(2, 7)}`,
-      barcode: barcode.trim(),
+      barcode: trimmedBarcode,
+      barcodeStatus: nextBarcodeStatus,
       name: cleanName,
       flavor: flavor.trim(),
       size: size.trim(),
+      details: details.trim() || undefined,
       category: category.trim() || 'أخرى',
       stock: stockNum,
       costPrice: costNum,
       costCurrency,
       salePrice: saleNum,
       saleCurrency,
+      priceHistory: nextHistory.length > 0 ? nextHistory.slice(0, 50) : undefined,
       createdAt: editingProduct?.createdAt || now,
       updatedAt: now,
     };
@@ -390,7 +479,9 @@ export const ProductModal: React.FC<ProductModalProps> = ({
       stopCamera();
       onClose();
     } catch {
-      setFormError('حدث خطأ أثناء حفظ المنتج محلياً.');
+      setFormError(
+        lang === 'ar' ? 'حدث خطأ أثناء حفظ المنتج محلياً.' : 'Failed to save product locally.'
+      );
     } finally {
       setSaving(false);
     }
@@ -403,7 +494,13 @@ export const ProductModal: React.FC<ProductModalProps> = ({
         <div className="flex items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 px-5 py-3.5">
           <div className="flex items-center gap-3 min-w-0">
             <h2 className="font-display text-base font-bold text-slate-900 dark:text-slate-100 truncate">
-              {editingProduct ? 'تعديل بيانات المنتج' : 'إضافة منتج جديد'}
+              {editingProduct
+                ? lang === 'ar'
+                  ? 'تعديل بيانات المنتج'
+                  : 'Edit Product'
+                : lang === 'ar'
+                ? 'إضافة منتج جديد'
+                : 'Add New Product'}
             </h2>
             {!editingProduct && (
               <button
@@ -423,7 +520,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({
                 }`}
               >
                 <ScanLine className="h-3.5 w-3.5" />
-                <span>إدخال سريع بالصورة</span>
+                <span>{t.scanWithImage}</span>
               </button>
             )}
           </div>
@@ -435,7 +532,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({
               onClose();
             }}
             className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-            aria-label="إغلاق"
+            aria-label={t.close}
           >
             <X className="h-4 w-4" />
           </button>
@@ -449,17 +546,19 @@ export const ProductModal: React.FC<ProductModalProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    قراءة بيانات العبوة بالصورة
+                    {lang === 'ar' ? 'قراءة بيانات العبوة بالصورة' : 'Read Package from Photo'}
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    صوّر المنتج بالكاميرا أو ارفع صورة لاستخراج الاسم، النكهة، الحجم، والباركود تلقائياً.
+                    {lang === 'ar'
+                      ? 'صوّر المنتج بالكاميرا أو ارفع صورة لاستخراج الاسم، النكهة، الحجم، والباركود تلقائياً.'
+                      : 'Take a photo or upload an image to extract name, flavor, size, and barcode automatically.'}
                   </p>
                 </div>
 
                 {!isOnline && (
                   <span className="flex items-center gap-1 text-xs font-medium text-amber-700 dark:text-amber-400">
                     <WifiOff className="h-3.5 w-3.5" />
-                    <span>بدون إنترنت</span>
+                    <span>{lang === 'ar' ? 'بدون إنترنت' : 'Offline'}</span>
                   </span>
                 )}
               </div>
@@ -482,14 +581,14 @@ export const ProductModal: React.FC<ProductModalProps> = ({
                       className="flex-1 flex items-center justify-center gap-1.5 rounded-lg bg-teal-700 py-2 text-xs font-semibold text-white hover:bg-teal-800 cursor-pointer"
                     >
                       <Camera className="h-4 w-4" />
-                      <span>التقاط الصورة وتحليلها</span>
+                      <span>{lang === 'ar' ? 'التقاط الصورة وتحليلها' : 'Capture & Analyze'}</span>
                     </button>
                     <button
                       type="button"
                       onClick={stopCamera}
                       className="rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                     >
-                      إلغاء
+                      {t.cancel}
                     </button>
                   </div>
                 </div>
@@ -518,12 +617,12 @@ export const ProductModal: React.FC<ProductModalProps> = ({
                   {previewDataUrl ? (
                     <img
                       src={previewDataUrl}
-                      alt="معاينة صورة المنتج"
+                      alt={lang === 'ar' ? 'معاينة صورة المنتج' : 'Product image preview'}
                       className="h-24 w-24 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0"
                     />
                   ) : null}
 
-                  <div className="flex-1 text-center sm:text-right space-y-2">
+                  <div className="flex-1 text-center sm:text-start space-y-2">
                     <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
                       <button
                         type="button"
@@ -531,7 +630,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({
                         className="flex items-center gap-1.5 rounded-lg bg-slate-900 dark:bg-slate-100 px-3 py-2 text-xs font-medium text-white dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-white cursor-pointer"
                       >
                         <Camera className="h-3.5 w-3.5" />
-                        <span>التقاط بالكاميرا</span>
+                        <span>{lang === 'ar' ? 'التقاط بالكاميرا' : 'Use Camera'}</span>
                       </button>
 
                       <button
@@ -540,7 +639,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({
                         className="flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer"
                       >
                         <Upload className="h-3.5 w-3.5" />
-                        <span>رفع صورة (Drag & Drop)</span>
+                        <span>{lang === 'ar' ? 'رفع صورة (Drag & Drop)' : 'Upload Image (Drag & Drop)'}</span>
                       </button>
 
                       {previewDataUrl && isOnline && !analyzing && (
@@ -550,7 +649,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({
                           className="flex items-center gap-1.5 rounded-lg bg-teal-700 px-3 py-2 text-xs font-medium text-white hover:bg-teal-800 cursor-pointer"
                         >
                           <ScanLine className="h-3.5 w-3.5" />
-                          <span>إعادة التحليل</span>
+                          <span>{lang === 'ar' ? 'إعادة التحليل' : 'Re-analyze'}</span>
                         </button>
                       )}
                     </div>
@@ -569,7 +668,9 @@ export const ProductModal: React.FC<ProductModalProps> = ({
 
                     {!previewDataUrl && (
                       <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                        اسحب صورة العبوة وأفلتها هنا (كيس شيبس، عصير، معلبات...) أو افتح الكاميرا.
+                        {lang === 'ar'
+                          ? 'اسحب صورة العبوة وأفلتها هنا (كيس شيبس، عصير، معلبات...) أو افتح الكاميرا.'
+                          : 'Drag & drop a package photo here (chips, juice, cans...) or open the camera.'}
                       </p>
                     )}
                   </div>
@@ -580,7 +681,11 @@ export const ProductModal: React.FC<ProductModalProps> = ({
               {analyzing && (
                 <div className="flex items-center gap-2 text-xs font-medium text-teal-800 dark:text-teal-300">
                   <Loader2 className="h-4 w-4 animate-spin" />
-                  <span>جاري تحليل صورة المنتج واستخراج البيانات...</span>
+                  <span>
+                    {lang === 'ar'
+                      ? 'جاري تحليل صورة المنتج واستخراج البيانات...'
+                      : 'Analyzing product image and extracting details...'}
+                  </span>
                 </div>
               )}
 
@@ -605,12 +710,20 @@ export const ProductModal: React.FC<ProductModalProps> = ({
                       onClick={() => void handleQueueOffline()}
                       className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-800 dark:text-amber-300 hover:bg-amber-500/20 cursor-pointer"
                     >
-                      {savingOfflineQueue ? 'جاري الحفظ...' : 'حفظ الصورة للتحليل لاحقاً عند عودة الإنترنت'}
+                      {savingOfflineQueue
+                        ? lang === 'ar'
+                          ? 'جاري الحفظ...'
+                          : 'Saving...'
+                        : lang === 'ar'
+                        ? 'حفظ الصورة للتحليل لاحقاً عند عودة الإنترنت'
+                        : 'Save image to analyze later when online'}
                     </button>
                   )}
                   {queuedNotice && (
                     <p className="text-xs font-medium text-teal-700 dark:text-teal-400">
-                      تم حفظ الصورة في قائمة الانتظار (الإعدادات) لتحليلها لاحقاً عند توفر الإنترنت.
+                      {lang === 'ar'
+                        ? 'تم حفظ الصورة في قائمة الانتظار (الإعدادات) لتحليلها لاحقاً عند توفر الإنترنت.'
+                        : 'Image saved to the offline queue (Settings) for later analysis.'}
                     </p>
                   )}
                 </div>
@@ -622,40 +735,57 @@ export const ProductModal: React.FC<ProductModalProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="sm:col-span-2">
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                اسم المنتج *
+                {t.productName} *
               </label>
               <input
                 ref={nameInputRef}
                 type="text"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="مثال: شيبس ماستر، عصير مراعي"
+                placeholder={lang === 'ar' ? 'مثال: شيبس ماستر، عصير مراعي' : 'e.g. Chips, Mango Juice'}
                 className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 outline-none focus:border-teal-600 dark:focus:border-teal-400"
               />
             </div>
 
             <div>
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                النكهة / الطعمة
+                {t.flavorLabel}
               </label>
               <input
                 type="text"
                 value={flavor}
                 onChange={(e) => setFlavor(e.target.value)}
-                placeholder="مثال: ملح وخل، مانجو، كامل الدسم"
+                placeholder={lang === 'ar' ? 'مثال: ملح وخل، مانجو' : 'e.g. Salt & Vinegar, Mango'}
                 className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 outline-none focus:border-teal-600 dark:focus:border-teal-400"
               />
             </div>
 
             <div>
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                الحجم / الوزن
+                {t.sizeLabel}
               </label>
               <input
                 type="text"
                 value={size}
                 onChange={(e) => setSize(e.target.value)}
-                placeholder="مثال: 150غ، 1 لتر، 330مل"
+                placeholder={lang === 'ar' ? 'مثال: 150غ، 1 لتر' : 'e.g. 150g, 1L, 330ml'}
+                className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 outline-none focus:border-teal-600 dark:focus:border-teal-400"
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                {t.detailsLabel}
+              </label>
+              <input
+                type="text"
+                value={details}
+                onChange={(e) => setDetails(e.target.value)}
+                placeholder={
+                  lang === 'ar'
+                    ? 'تفاصيل إضافية (بلد المنشأ، المكونات...)'
+                    : 'Extra details (origin, pack notes...)'
+                }
                 className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 outline-none focus:border-teal-600 dark:focus:border-teal-400"
               />
             </div>
@@ -663,25 +793,28 @@ export const ProductModal: React.FC<ProductModalProps> = ({
             <div className="sm:col-span-2">
               <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
                 <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                  رقم الباركود (امسحه بالقارئ أو ولّده تلقائياً)
+                  {t.barcodeLabel}
                 </label>
                 <div className="flex items-center gap-1.5">
                   <select
                     value={barcodeFormat}
                     onChange={(e) => setBarcodeFormat(e.target.value as BarcodeFormat)}
                     className="rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-1.5 py-0.5 text-[11px] font-medium text-slate-700 dark:text-slate-200 outline-none"
-                    aria-label="تنسيق الباركود"
+                    aria-label={t.barcodeType}
                   >
                     <option value="EAN13">EAN-13</option>
                     <option value="CODE128">Code128</option>
                   </select>
                   <button
                     type="button"
-                    onClick={() => setBarcode(generateUniqueBarcode(barcodeFormat, existingBarcodes))}
+                    onClick={() => {
+                      setBarcode(generateUniqueBarcode(barcodeFormat, existingBarcodes));
+                      setBarcodeStatus('generated');
+                    }}
                     className="inline-flex items-center gap-1 rounded-md border border-teal-600/40 bg-teal-600/10 px-2 py-0.5 text-[11px] font-semibold text-teal-800 dark:text-teal-300 hover:bg-teal-600/20 transition-colors cursor-pointer whitespace-nowrap"
                   >
                     <RefreshCw className="h-3 w-3" />
-                    <span>توليد باركود تلقائي</span>
+                    <span>{t.genAutoBarcode}</span>
                   </button>
                 </div>
               </div>
@@ -689,11 +822,20 @@ export const ProductModal: React.FC<ProductModalProps> = ({
                 data-barcode-input="true"
                 type="text"
                 value={barcode}
-                onChange={(e) => setBarcode(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setBarcode(val);
+                  setBarcodeStatus(val.trim() ? 'verified' : 'pending_barcode');
+                }}
                 placeholder="5283001001012"
                 className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 font-mono text-sm text-slate-900 dark:text-slate-100 outline-none focus:border-teal-600 dark:focus:border-teal-400 tabular-nums"
                 dir="ltr"
               />
+              {!barcode.trim() && (
+                <p className="mt-1 text-[11px] text-amber-700 dark:text-amber-400">
+                  {t.pendingBarcodeSavedNote}
+                </p>
+              )}
               {barcode.trim().length >= 4 && (
                 <div className="mt-2 flex items-center justify-between gap-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white p-2.5">
                   <BarcodeSvg
@@ -704,10 +846,19 @@ export const ProductModal: React.FC<ProductModalProps> = ({
                     fontSize={11}
                     margin={2}
                   />
-                  <span className="text-[11px] text-slate-500 text-left leading-snug">
-                    جاهز للمسح
-                    <br />
-                    والطباعة
+                  <span className="text-[11px] text-slate-500 text-end leading-snug">
+                    {lang === 'ar' ? (
+                      <>
+                        جاهز للمسح
+                        <br />
+                        والطباعة
+                      </>
+                    ) : (
+                      <>
+                        Ready to scan
+                        <br />& print
+                      </>
+                    )}
                   </span>
                 </div>
               )}
@@ -715,7 +866,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({
 
             <div className="sm:col-span-2">
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                التصنيف
+                {t.colCategory}
               </label>
               <select
                 value={category}
@@ -724,11 +875,11 @@ export const ProductModal: React.FC<ProductModalProps> = ({
               >
                 {PRODUCT_CATEGORIES.map((cat) => (
                   <option key={cat} value={cat}>
-                    {cat}
+                    {localizeCategory(cat, lang)}
                   </option>
                 ))}
                 {!PRODUCT_CATEGORIES.includes(category as typeof PRODUCT_CATEGORIES[number]) && (
-                  <option value={category}>{category}</option>
+                  <option value={category}>{localizeCategory(category, lang)}</option>
                 )}
               </select>
             </div>
@@ -738,7 +889,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({
           <div className="border-t border-slate-200 dark:border-slate-800 pt-4 grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
               <label className="block text-xs font-semibold text-teal-800 dark:text-teal-300 mb-1">
-                الكمية المتوفرة (المخزون)
+                {lang === 'ar' ? 'الكمية المتوفرة (المخزون)' : 'Available Quantity (Stock)'}
               </label>
               <input
                 ref={stockInputRef}
@@ -755,7 +906,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({
 
             <div>
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                سعر التكلفة (اختياري)
+                {lang === 'ar' ? 'سعر التكلفة (اختياري)' : 'Cost Price (optional)'}
               </label>
               <div className="flex rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 overflow-hidden focus-within:border-teal-600 dark:focus-within:border-teal-400">
                 <input
@@ -771,7 +922,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({
                 <select
                   value={costCurrency}
                   onChange={(e) => setCostCurrency(e.target.value as Currency)}
-                  className="border-r border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2 text-xs font-semibold text-slate-700 dark:text-slate-200 outline-none cursor-pointer"
+                  className="border-s border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2 text-xs font-semibold text-slate-700 dark:text-slate-200 outline-none cursor-pointer"
                 >
                   <option value="USD">USD</option>
                   <option value="LBP">LBP</option>
@@ -780,7 +931,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({
               {costNum > 0 && (
                 <p className="mt-1 font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                   {costCurrency === 'USD'
-                    ? formatLbp(costDual.lbp, settings.lbpRounding)
+                    ? formatLbp(costDual.lbp, settings.lbpRounding, lang)
                     : formatUsd(costDual.usd)}
                 </p>
               )}
@@ -788,7 +939,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({
 
             <div>
               <label className="block text-xs font-semibold text-slate-900 dark:text-slate-100 mb-1">
-                سعر البيع *
+                {lang === 'ar' ? 'سعر البيع *' : 'Sale Price *'}
               </label>
               <div className="flex rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 overflow-hidden focus-within:border-teal-600 dark:focus-within:border-teal-400">
                 <input
@@ -804,7 +955,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({
                 <select
                   value={saleCurrency}
                   onChange={(e) => setSaleCurrency(e.target.value as Currency)}
-                  className="border-r border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2 text-xs font-semibold text-slate-700 dark:text-slate-200 outline-none cursor-pointer"
+                  className="border-s border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2 text-xs font-semibold text-slate-700 dark:text-slate-200 outline-none cursor-pointer"
                 >
                   <option value="USD">USD</option>
                   <option value="LBP">LBP</option>
@@ -813,7 +964,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({
               {saleNum > 0 && (
                 <p className="mt-1 font-mono text-[11px] text-teal-700 dark:text-teal-400 tabular-nums">
                   {saleCurrency === 'USD'
-                    ? formatLbp(saleDual.lbp, settings.lbpRounding)
+                    ? formatLbp(saleDual.lbp, settings.lbpRounding, lang)
                     : formatUsd(saleDual.usd)}
                 </p>
               )}
@@ -822,7 +973,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({
 
           {unitProfitUsd !== null && saleNum > 0 && (
             <div className="text-xs text-slate-600 dark:text-slate-400 flex items-center gap-2 tabular-nums">
-              <span>صافي الربح للقطعة:</span>
+              <span>{lang === 'ar' ? 'صافي الربح للقطعة:' : 'Unit profit:'}</span>
               <strong
                 className={
                   unitProfitUsd >= 0
@@ -835,7 +986,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({
               </strong>
               <span>·</span>
               <span className="font-mono">
-                {formatLbp(unitProfitUsd * settings.exchangeRate, settings.lbpRounding)}
+                {formatLbp(unitProfitUsd * settings.exchangeRate, settings.lbpRounding, lang)}
               </span>
             </div>
           )}
@@ -854,14 +1005,24 @@ export const ProductModal: React.FC<ProductModalProps> = ({
               }}
               className="rounded-lg border border-slate-200 dark:border-slate-700 px-4 py-2 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
             >
-              إلغاء
+              {t.cancel}
             </button>
             <button
               type="submit"
               disabled={saving}
               className="rounded-lg bg-teal-700 px-5 py-2 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-60 transition-colors cursor-pointer"
             >
-              {saving ? 'جاري الحفظ...' : editingProduct ? 'حفظ التعديلات' : 'حفظ المنتج (Enter)'}
+              {saving
+                ? lang === 'ar'
+                  ? 'جاري الحفظ...'
+                  : 'Saving...'
+                : editingProduct
+                ? lang === 'ar'
+                  ? 'حفظ التعديلات'
+                  : 'Save Changes'
+                : lang === 'ar'
+                ? 'حفظ المنتج (Enter)'
+                : 'Save Product (Enter)'}
             </button>
           </div>
         </form>

@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
+import http from 'http';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
@@ -72,14 +73,15 @@ app.post('/api/vision/scan-product', async (req, res) => {
     }
 
     const prompt = [
-      'أنت مساعد متخصص في قراءة عبوات منتجات السوبر ماركت والبقالة بدقة عالية.',
+      'أنت مساعد متخصص في قراءة عبوات منتجات السوبر ماركت — وخصوصاً الجهة الخلفية للعبوة.',
       'افحص هذه الصورة واستخرج البيانات التالية بصيغة JSON فقط:',
-      '- name: اسم المنتج والعلامة التجارية باللغة العربية بشكل مختصر وواضح (مثال: شيبس ماستر، عصير المراعي، حليب نيدو). إذا كان الاسم بالإنجليزية فقط فاكتبه بالعربية مع إمكانية إضافة الاسم التجاري.',
-      '- flavor: النكهة أو الطعمة أو النوع الفرعي إن وجد على العبوة (مثال: ملح وخل، مانجو، كامل الدسم، شوكولاتة). اتركه فارغاً "" إن لم يوجد.',
-      '- size: الحجم أو الوزن أو العدد كما هو مكتوب على العبوة (مثال: 150غ، 1 لتر، 330مل، 12 قطعة). اتركه فارغاً "" إن لم يوجد.',
       '- barcode: رقم الباركود (أرقام فقط بدون مسافات) إن كان ظاهراً بوضوح تام في الصورة. اتركه فارغاً "" إذا لم يكن واضحاً أو غير موجود.',
+      '- name: اسم المنتج والعلامة التجارية إن ظهر على العبوة (مثال: شيبس ماستر، عصير مراعي). إذا لم يكن اسم المنتج واضحاً على الظهر فاكتب وصفاً قصيراً جداً أو اتركه فارغاً "".',
+      '- flavor: النكهة أو الطعمة أو النوع الفرعي إن وجد على العبوة (مثال: ملح وخل، مانجو، كامل الدسم). اتركه فارغاً "" إن لم يوجد.',
+      '- size: الحجم أو الوزن أو العدد كما هو مكتوب على العبوة (مثال: 150غ، 1 لتر، 330مل، 12 قطعة). اتركه فارغاً "" إن لم يوجد.',
       '- category: اختر التصنيف الأنسب بالعربية من بين: (مشروبات وعصائر، سناكس وشيبس، ألبان وأجبان، مواد غذائية، معلبات، حلويات وبسكويت، منظفات وعناية، مخبوزات، مجمدات، أخرى).',
-      '- notes: ملاحظة قصيرة جداً عن وضوح الصورة أو عدم وضوح الباركود (أو فارغة).',
+      '- details: تفاصيل مختصرة إضافية مفيدة من ظهر العبوة (مثل بلد المنشأ، المكونات الرئيسية، أو خالي من السكر) بحد أقصى سطر قصير.',
+      '- notes: ملاحظة قصيرة جداً عن وضوح الصورة أو عدم وضوح الاسم/الباركود (أو فارغة).',
     ].join('\n');
 
     const interaction = await ai.interactions.create({
@@ -96,7 +98,7 @@ app.post('/api/vision/scan-product', async (req, res) => {
         },
       ],
       system_instruction:
-        'استخرج بيانات عبوة المنتج بدقة من الصورة فقط دون تخمين أرقام باركود غير واضحة. أرجع كائن JSON مطابقاً للمخطط المطلوب.',
+        'استخرج بيانات عبوة المنتج بدقة من الصورة (خاصة الجهة الخلفية) دون تخمين أرقام باركود غير واضحة. أرجع كائن JSON مطابقاً للمخطط المطلوب.',
       generation_config: {
         thinking_level: 'low',
       },
@@ -106,14 +108,15 @@ app.post('/api/vision/scan-product', async (req, res) => {
         schema: {
           type: 'object',
           properties: {
-            name: { type: 'string', description: 'اسم المنتج والعلامة التجارية بالعربية' },
+            barcode: { type: 'string', description: 'أرقام الباركود فقط إن كانت واضحة تماماً' },
+            name: { type: 'string', description: 'اسم المنتج والعلامة التجارية إن وجد' },
             flavor: { type: 'string', description: 'النكهة أو الطعمة إن وجدت' },
             size: { type: 'string', description: 'الحجم أو الوزن إن وجد' },
-            barcode: { type: 'string', description: 'أرقام الباركود فقط إن كانت واضحة تماماً' },
             category: { type: 'string', description: 'تصنيف المنتج بالعربية' },
+            details: { type: 'string', description: 'تفاصيل مختصرة إضافية من ظهر العبوة' },
             notes: { type: 'string', description: 'ملاحظة قصيرة اختيارية' },
           },
-          required: ['name', 'flavor', 'size', 'barcode', 'category'],
+          required: ['barcode', 'name', 'flavor', 'size', 'category', 'details'],
         },
       },
       store: false,
@@ -126,6 +129,7 @@ app.post('/api/vision/scan-product', async (req, res) => {
       size?: string;
       barcode?: string;
       category?: string;
+      details?: string;
       notes?: string;
     };
 
@@ -152,6 +156,7 @@ app.post('/api/vision/scan-product', async (req, res) => {
       category: typeof parsed.category === 'string' && parsed.category.trim()
         ? parsed.category.trim()
         : 'أخرى',
+      details: typeof parsed.details === 'string' ? parsed.details.trim() : '',
       notes: typeof parsed.notes === 'string' ? parsed.notes.trim() : '',
     });
   } catch (err: unknown) {
@@ -182,6 +187,25 @@ app.post('/api/vision/scan-product', async (req, res) => {
 interface SyncProductPayload {
   clientEventId: string;
   barcode: string;
+  barcodeStatus?: 'verified' | 'pending_barcode' | 'generated';
+  name: string;
+  flavor: string;
+  size: string;
+  details?: string;
+  category: string;
+  stock: number;
+  costPrice: number;
+  costCurrency: 'USD' | 'LBP';
+  salePrice: number;
+  saleCurrency: 'USD' | 'LBP';
+  matchedProductId?: string;
+  keepPricing?: boolean;
+  receivedAt: number;
+}
+
+interface CatalogProductSummary {
+  id: string;
+  barcode: string;
   name: string;
   flavor: string;
   size: string;
@@ -191,7 +215,6 @@ interface SyncProductPayload {
   costCurrency: 'USD' | 'LBP';
   salePrice: number;
   saleCurrency: 'USD' | 'LBP';
-  receivedAt: number;
 }
 
 interface SyncClient {
@@ -203,6 +226,7 @@ interface SyncClient {
 interface SyncRoom {
   clients: Map<string, SyncClient>;
   pendingProducts: SyncProductPayload[];
+  catalog: CatalogProductSummary[];
   seenEventIds: Set<string>;
   lastActivity: number;
 }
@@ -233,6 +257,7 @@ function getOrCreateRoom(roomId: string): SyncRoom {
     room = {
       clients: new Map(),
       pendingProducts: [],
+      catalog: [],
       seenEventIds: new Set(),
       lastActivity: Date.now(),
     };
@@ -293,6 +318,7 @@ app.get('/api/sync/stream', (req, res) => {
     roomId,
     presence,
     pendingProducts: role === 'desktop' ? room.pendingProducts : [],
+    catalog: role === 'mobile' ? room.catalog : [],
   });
   broadcastPresence(room);
 
@@ -310,6 +336,38 @@ app.get('/api/sync/stream', (req, res) => {
     room.lastActivity = Date.now();
     broadcastPresence(room);
   });
+});
+
+app.post('/api/sync/catalog', (req, res) => {
+  const roomId = sanitizeRoomId(req.body?.room);
+  if (roomId.length < 4) {
+    res.status(400).json({ error: 'رمز الربط غير صالح.' });
+    return;
+  }
+  const incoming = Array.isArray(req.body?.catalog) ? req.body.catalog : [];
+  const room = getOrCreateRoom(roomId);
+  room.catalog = incoming.slice(0, 5000).map((item: Record<string, unknown>) => ({
+    id: typeof item.id === 'string' ? item.id.slice(0, 80) : '',
+    barcode: typeof item.barcode === 'string' ? item.barcode.trim().slice(0, 64) : '',
+    name: typeof item.name === 'string' ? item.name.trim().slice(0, 140) : '',
+    flavor: typeof item.flavor === 'string' ? item.flavor.trim().slice(0, 100) : '',
+    size: typeof item.size === 'string' ? item.size.trim().slice(0, 60) : '',
+    category: typeof item.category === 'string' ? item.category.trim().slice(0, 60) : 'أخرى',
+    stock: Math.max(0, Math.round(Number(item.stock) || 0)),
+    costPrice: Math.max(0, Number(item.costPrice) || 0),
+    costCurrency: item.costCurrency === 'LBP' ? 'LBP' : 'USD',
+    salePrice: Math.max(0, Number(item.salePrice) || 0),
+    saleCurrency: item.saleCurrency === 'LBP' ? 'LBP' : 'USD',
+  }));
+  room.lastActivity = Date.now();
+
+  // Push fresh catalog to connected mobile scanners in real time
+  for (const client of room.clients.values()) {
+    if (client.role === 'mobile') {
+      writeSseEvent(client.res, 'catalog:updated', { catalog: room.catalog });
+    }
+  }
+  res.json({ ok: true, count: room.catalog.length });
 });
 
 app.get('/api/sync/status', (req, res) => {
@@ -345,8 +403,9 @@ app.post('/api/sync/products', (req, res) => {
     return;
   }
 
+  const keepPricing = Boolean(raw.keepPricing);
   const salePrice = Number(raw.salePrice);
-  if (!Number.isFinite(salePrice) || salePrice <= 0) {
+  if (!keepPricing && (!Number.isFinite(salePrice) || salePrice <= 0)) {
     res.status(400).json({ error: 'يرجى إدخال سعر بيع صحيح أكبر من صفر.' });
     return;
   }
@@ -365,18 +424,27 @@ app.post('/api/sync/products', (req, res) => {
     return;
   }
 
+  const barcodeStatus =
+    raw.barcodeStatus === 'pending_barcode' || raw.barcodeStatus === 'generated'
+      ? raw.barcodeStatus
+      : 'verified';
+
   const eventPayload: SyncProductPayload = {
     clientEventId,
     barcode: typeof raw.barcode === 'string' ? raw.barcode.trim().slice(0, 64) : '',
+    barcodeStatus,
     name,
     flavor: typeof raw.flavor === 'string' ? raw.flavor.trim().slice(0, 100) : '',
     size: typeof raw.size === 'string' ? raw.size.trim().slice(0, 60) : '',
+    details: typeof raw.details === 'string' ? raw.details.trim().slice(0, 200) : '',
     category: typeof raw.category === 'string' && raw.category.trim() ? raw.category.trim().slice(0, 60) : 'أخرى',
     stock: Math.max(0, Math.round(Number(raw.stock) || 0)),
     costPrice: Math.max(0, Number(raw.costPrice) || 0),
     costCurrency: raw.costCurrency === 'LBP' ? 'LBP' : 'USD',
-    salePrice,
+    salePrice: Number.isFinite(salePrice) && salePrice > 0 ? salePrice : 0,
     saleCurrency: raw.saleCurrency === 'LBP' ? 'LBP' : 'USD',
+    matchedProductId: typeof raw.matchedProductId === 'string' ? raw.matchedProductId.slice(0, 80) : undefined,
+    keepPricing,
     receivedAt: Date.now(),
   };
 
@@ -427,13 +495,53 @@ app.post('/api/sync/ack', (req, res) => {
 
 async function startServer() {
   const isProd = process.env.NODE_ENV === 'production';
+  const httpServer = http.createServer(app);
 
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
+    const enableHmr = process.env.ENABLE_HMR === 'true';
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: enableHmr ? { server: httpServer } : false,
+        ws: enableHmr ? undefined : false,
+        watch: enableHmr ? {} : null,
+      },
       appType: 'spa',
     });
+    if (!enableHmr) {
+      app.get('/@vite/client', async (req, res, next) => {
+        try {
+          const result = await vite.transformRequest(req.originalUrl || '/@vite/client');
+          if (!result?.code) {
+            next();
+            return;
+          }
+          const patched = result.code
+            .replace(
+              /transport\.connect\(createHMRHandler\(handleMessage\)\);?/,
+              '/* HMR disabled: WebSocket connection skipped */'
+            )
+            .replace(
+              /throw new SendBeforeConnectError\(["']send was called before connect["']\);?/,
+              'return;'
+            )
+            .replace(
+              /throw new SendBeforeConnectError\(["']invoke was called before connect["']\);?/,
+              'return undefined;'
+            )
+            .replace(
+              /wsTransport\.send\(data\);?/,
+              '/* HMR disabled: skipped send */'
+            );
+          res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-cache');
+          res.send(patched);
+        } catch {
+          next();
+        }
+      });
+    }
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
@@ -449,7 +557,7 @@ async function startServer() {
     }
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Raseed POS server running on http://localhost:${PORT}`);
   });
 }

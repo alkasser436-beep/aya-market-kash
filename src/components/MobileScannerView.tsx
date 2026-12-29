@@ -1,18 +1,34 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AlertCircle,
+  ArrowLeft,
   ArrowRight,
   Camera,
   CheckCircle2,
+  Clock,
+  Globe,
   Loader2,
   Moon,
+  PackageCheck,
   RefreshCw,
   Send,
   Sun,
   Upload,
   WifiOff,
 } from 'lucide-react';
-import type { Currency, SyncPresence, ThemeMode, VisionProductResult } from '../types';
+import type {
+  BarcodeStatus,
+  CatalogProductSummary,
+  Currency,
+  Language,
+  SyncPresence,
+  ThemeMode,
+  VisionProductResult,
+} from '../types';
+import { STRINGS } from '../i18n/translations';
 import { generateUniqueBarcode } from '../utils/barcode';
+import { formatLbp, formatUsd, getDualPrices } from '../utils/currency';
+import { detectBarcodeLocally, findCatalogMatch } from '../utils/localBarcode';
 import { playScanError, playScanSuccess } from '../utils/sound';
 import { BarcodeSvg } from './BarcodeSvg';
 
@@ -23,22 +39,29 @@ interface OutboxEntry {
   room: string;
   product: {
     barcode: string;
+    barcodeStatus?: BarcodeStatus;
     name: string;
     flavor: string;
     size: string;
+    details?: string;
     category: string;
     stock: number;
     costPrice: number;
     costCurrency: Currency;
     salePrice: number;
     saleCurrency: Currency;
+    matchedProductId?: string;
+    keepPricing?: boolean;
   };
 }
 
 interface MobileScannerViewProps {
   initialRoomId: string;
   theme: ThemeMode;
+  language: Language;
+  exchangeRate: number;
   onToggleTheme: () => void;
+  onToggleLanguage: () => void;
   onExitToDesktop: () => void;
 }
 
@@ -59,9 +82,26 @@ function saveOutbox(items: OutboxEntry[]) {
   }
 }
 
+function loadCachedCatalog(roomId: string): CatalogProductSummary[] {
+  try {
+    const raw = localStorage.getItem(`raseed_mobile_catalog_${roomId}`);
+    return raw ? (JSON.parse(raw) as CatalogProductSummary[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveCachedCatalog(roomId: string, items: CatalogProductSummary[]) {
+  try {
+    localStorage.setItem(`raseed_mobile_catalog_${roomId}`, JSON.stringify(items));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 function compressImageDataUrl(
   dataUrl: string,
-  maxDim: number = 1024
+  maxDim: number = 1100
 ): Promise<{ base64: string; mimeType: string }> {
   return new Promise((resolve) => {
     const img = new Image();
@@ -82,7 +122,7 @@ function compressImageDataUrl(
       const ctx = canvas.getContext('2d');
       if (ctx) {
         ctx.drawImage(img, 0, 0, width, height);
-        resolve({ base64: canvas.toDataURL('image/jpeg', 0.84), mimeType: 'image/jpeg' });
+        resolve({ base64: canvas.toDataURL('image/jpeg', 0.85), mimeType: 'image/jpeg' });
         return;
       }
       resolve({ base64: dataUrl, mimeType: 'image/jpeg' });
@@ -95,9 +135,15 @@ function compressImageDataUrl(
 export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
   initialRoomId,
   theme,
+  language,
+  exchangeRate,
   onToggleTheme,
+  onToggleLanguage,
   onExitToDesktop,
 }) => {
+  const t = STRINGS[language];
+  const isRtl = language === 'ar';
+
   const [roomId, setRoomId] = useState(initialRoomId.toUpperCase());
   const [editingRoom, setEditingRoom] = useState(false);
   const [roomDraft, setRoomDraft] = useState(initialRoomId.toUpperCase());
@@ -106,20 +152,31 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
   const [isOnline, setIsOnline] = useState(
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
+  const [catalog, setCatalog] = useState<CatalogProductSummary[]>(() =>
+    loadCachedCatalog(initialRoomId.toUpperCase())
+  );
 
-  // Camera & photo capture state
+  // Camera & analysis state
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState('');
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
   const [visionNote, setVisionNote] = useState('');
   const [visionError, setVisionError] = useState('');
+  const [nameUnclear, setNameUnclear] = useState(false);
 
-  // Extracted product data + strictly required 3 entry fields
+  // Match detection state
+  const [matchedProduct, setMatchedProduct] = useState<CatalogProductSummary | null>(null);
+  const [matchType, setMatchType] = useState<'barcode' | 'attributes' | null>(null);
+  const [keepPricing, setKeepPricing] = useState<boolean>(true);
+
+  // Form fields
   const [name, setName] = useState('');
   const [flavor, setFlavor] = useState('');
   const [size, setSize] = useState('');
+  const [details, setDetails] = useState('');
   const [barcode, setBarcode] = useState('');
+  const [barcodeStatus, setBarcodeStatus] = useState<BarcodeStatus>('verified');
   const [category, setCategory] = useState('أخرى');
 
   const [stock, setStock] = useState('1');
@@ -138,10 +195,12 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
   const streamRef = useRef<MediaStream | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const stockInputRef = useRef<HTMLInputElement>(null);
+  const nameInputRef = useRef<HTMLInputElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
 
   const stopCamera = useCallback(() => {
     if (streamRef.current) {
-      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current.getTracks().forEach((tr) => tr.stop());
       streamRef.current = null;
     }
     setCameraActive(false);
@@ -154,7 +213,11 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
     setPreviewUrl(null);
 
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      setCameraError('اضغط زر رفع صورة أو افتح الكاميرا من المتصفح.');
+      setCameraError(
+        language === 'ar'
+          ? 'اضغط زر رفع صورة أو افتح الكاميرا من المتصفح.'
+          : 'Tap the upload button to take or pick a photo.'
+      );
       return;
     }
 
@@ -176,16 +239,20 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
         }
       }, 40);
     } catch {
-      setCameraError('تعذر فتح الكاميرا مباشرة. استخدم زر «التقاط / رفع صورة».');
+      setCameraError(
+        language === 'ar'
+          ? 'تعذر فتح الكاميرا مباشرة. استخدم زر «رفع صورة / كاميرا الهاتف».'
+          : 'Could not open camera directly. Use the photo upload button below.'
+      );
       setCameraActive(false);
     }
-  }, []);
+  }, [language]);
 
   useEffect(() => {
     return () => stopCamera();
   }, [stopCamera]);
 
-  // Flush offline outbox when online
+  // Flush offline outbox when reconnected
   const flushOutbox = useCallback(async () => {
     const items = loadOutbox();
     if (items.length === 0) return;
@@ -225,9 +292,11 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
     };
   }, [flushOutbox]);
 
-  // Subscribe to SSE room presence
+  // Subscribe to SSE room presence & live desktop catalog updates
   useEffect(() => {
     if (!roomId || roomId.length < 4) return;
+    setCatalog(loadCachedCatalog(roomId));
+
     const es = new EventSource(`/api/sync/stream?room=${encodeURIComponent(roomId)}&role=mobile`);
 
     es.onopen = () => setConnected(true);
@@ -235,11 +304,18 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
 
     es.addEventListener('init', (ev) => {
       try {
-        const data = JSON.parse((ev as MessageEvent).data) as { presence: SyncPresence };
+        const data = JSON.parse((ev as MessageEvent).data) as {
+          presence: SyncPresence;
+          catalog?: CatalogProductSummary[];
+        };
         setPresence(data.presence);
         setConnected(true);
+        if (Array.isArray(data.catalog)) {
+          setCatalog(data.catalog);
+          saveCachedCatalog(roomId, data.catalog);
+        }
       } catch {
-        // Ignore parse errors
+        // Ignore parse error
       }
     });
 
@@ -248,7 +324,21 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
         const data = JSON.parse((ev as MessageEvent).data) as SyncPresence;
         setPresence(data);
       } catch {
-        // Ignore parse errors
+        // Ignore parse error
+      }
+    });
+
+    es.addEventListener('catalog:updated', (ev) => {
+      try {
+        const data = JSON.parse((ev as MessageEvent).data) as {
+          catalog?: CatalogProductSummary[];
+        };
+        if (Array.isArray(data.catalog)) {
+          setCatalog(data.catalog);
+          saveCachedCatalog(roomId, data.catalog);
+        }
+      } catch {
+        // Ignore parse error
       }
     });
 
@@ -258,63 +348,164 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
     };
   }, [roomId]);
 
+  const applyCatalogMatch = useCallback(
+    (found: { match: CatalogProductSummary; matchType: 'barcode' | 'attributes' } | null) => {
+      if (found) {
+        setMatchedProduct(found.match);
+        setMatchType(found.matchType);
+        setKeepPricing(true);
+        setName(found.match.name);
+        setFlavor(found.match.flavor || '');
+        setSize(found.match.size || '');
+        setBarcode(found.match.barcode || '');
+        setBarcodeStatus(found.match.barcode ? 'verified' : 'pending_barcode');
+        setCategory(found.match.category || 'أخرى');
+        setCostPrice(found.match.costPrice > 0 ? String(found.match.costPrice) : '');
+        setCostCurrency(found.match.costCurrency);
+        setSalePrice(found.match.salePrice > 0 ? String(found.match.salePrice) : '');
+        setSaleCurrency(found.match.saleCurrency);
+        setNameUnclear(false);
+      } else {
+        setMatchedProduct(null);
+        setMatchType(null);
+        setKeepPricing(false);
+      }
+    },
+    []
+  );
+
   const analyzeImage = async (dataUrl: string, mimeType: string) => {
     setAnalyzing(true);
     setVisionError('');
     setVisionNote('');
+    setMatchedProduct(null);
+    setMatchType(null);
+    setNameUnclear(false);
 
     try {
-      const res = await fetch('/api/vision/scan-product', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ imageBase64: dataUrl, mimeType }),
+      // Run fast local barcode decode in parallel with Gemini Vision back-of-pack extraction
+      const [localBarcode, visionPayload] = await Promise.all([
+        detectBarcodeLocally(dataUrl),
+        fetch('/api/vision/scan-product', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ imageBase64: dataUrl, mimeType }),
+        })
+          .then(async (res) => {
+            const json = (await res.json()) as Partial<VisionProductResult> & { error?: string };
+            return { ok: res.ok, json };
+          })
+          .catch(() => ({ ok: false, json: { error: '' } as Partial<VisionProductResult> & { error?: string } })),
+      ]);
+
+      const vData = visionPayload.ok ? visionPayload.json : {};
+      const resolvedBarcode = (localBarcode || vData.barcode || '').trim().replace(/\s+/g, '');
+      const resolvedName = (vData.name || '').trim();
+      const resolvedFlavor = (vData.flavor || '').trim();
+      const resolvedSize = (vData.size || '').trim();
+      const resolvedDetails = (vData.details || vData.notes || '').trim();
+      const resolvedCategory = vData.category || 'أخرى';
+
+      // Match against synced desktop catalog (barcode first, then name+flavor+size)
+      const catalogHit = findCatalogMatch(catalog, {
+        barcode: resolvedBarcode,
+        name: resolvedName,
+        flavor: resolvedFlavor,
+        size: resolvedSize,
       });
 
-      const payload = (await res.json()) as Partial<VisionProductResult> & { error?: string };
-      if (!res.ok) {
-        setVisionError(payload.error || 'تعذر تحليل الصورة. أدخل اسم المنتج يدوياً.');
-        playScanError(true);
+      if (catalogHit) {
+        applyCatalogMatch(catalogHit);
+        if (resolvedDetails) setDetails(resolvedDetails);
+        setVisionNote(
+          language === 'ar'
+            ? catalogHit.matchType === 'barcode'
+              ? 'تم العثور على هذه المادة مسبقاً عبر الباركود.'
+              : 'تم العثور على مادة مطابقة بالاسم والنكهة والحجم.'
+            : catalogHit.matchType === 'barcode'
+            ? 'Matched existing product by barcode.'
+            : 'Matched existing product by name, flavor & size.'
+        );
+        playScanSuccess(true);
+        window.setTimeout(() => {
+          formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          stockInputRef.current?.focus();
+          stockInputRef.current?.select();
+        }, 120);
         return;
       }
 
-      setName(payload.name || '');
-      setFlavor(payload.flavor || '');
-      setSize(payload.size || '');
-      setBarcode(payload.barcode || '');
-      setCategory(payload.category || 'أخرى');
-      setVisionNote(
-        payload.barcode
-          ? 'تم استخراج البيانات والباركود تلقائياً.'
-          : 'تم استخراج البيانات. يمكنك توليد باركود تلقائي إن لم يكن موجوداً.'
-      );
-      playScanSuccess(true);
+      // New product path
+      setName(resolvedName);
+      setFlavor(resolvedFlavor);
+      setSize(resolvedSize);
+      setDetails(resolvedDetails);
+      setCategory(resolvedCategory);
+      setBarcode(resolvedBarcode);
+      setBarcodeStatus(resolvedBarcode ? 'verified' : 'pending_barcode');
+      setNameUnclear(!resolvedName);
 
-      // Focus quantity input immediately for rapid workflow
+      if (!visionPayload.ok && !localBarcode) {
+        setVisionError(
+          visionPayload.json.error ||
+            (language === 'ar'
+              ? 'تعذر تحليل الصورة تلقائياً. أدخل بيانات المادة يدوياً.'
+              : 'Could not auto-read photo. Enter product details manually.')
+        );
+        playScanError(true);
+      } else {
+        setVisionNote(
+          resolvedBarcode
+            ? language === 'ar'
+              ? localBarcode
+                ? 'تمت قراءة الباركود محلياً وبيانات العبوة بنجاح.'
+                : 'تم استخراج البيانات والباركود بنجاح.'
+              : localBarcode
+              ? 'Barcode read locally and details extracted.'
+              : 'Barcode and package details extracted.'
+            : language === 'ar'
+            ? 'لم يظهر باركود في الصورة — يمكنك توليده تلقائياً أو حفظه بانتظار الباركود.'
+            : 'No barcode visible — auto-generate one or save as pending barcode.'
+        );
+        playScanSuccess(true);
+      }
+
       window.setTimeout(() => {
-        stockInputRef.current?.focus();
-        stockInputRef.current?.select();
+        formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        if (!resolvedName) {
+          nameInputRef.current?.focus();
+        } else {
+          stockInputRef.current?.focus();
+          stockInputRef.current?.select();
+        }
       }, 120);
-    } catch {
-      setVisionError('لا يوجد اتصال بخدمة التحليل حالياً. أدخل البيانات يدوياً.');
-      playScanError(true);
     } finally {
       setAnalyzing(false);
     }
   };
+
+  // Live barcode match check if user edits barcode manually
+  useEffect(() => {
+    if (matchedProduct || barcode.trim().length < 6) return;
+    const hit = findCatalogMatch(catalog, { barcode: barcode.trim() });
+    if (hit) {
+      applyCatalogMatch(hit);
+    }
+  }, [barcode, catalog, matchedProduct, applyCatalogMatch]);
 
   const captureSnapshot = async () => {
     const video = videoRef.current;
     if (!video) return;
     const vw = video.videoWidth || 1024;
     const vh = video.videoHeight || 768;
-    const scale = Math.min(1, 1024 / Math.max(vw, vh));
+    const scale = Math.min(1, 1100 / Math.max(vw, vh));
     const canvas = document.createElement('canvas');
     canvas.width = Math.round(vw * scale);
     canvas.height = Math.round(vh * scale);
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.86);
     stopCamera();
     setPreviewUrl(dataUrl);
     await analyzeImage(dataUrl, 'image/jpeg');
@@ -325,7 +516,7 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
     stopCamera();
     const reader = new FileReader();
     reader.onload = async () => {
-      const { base64, mimeType } = await compressImageDataUrl(String(reader.result || ''), 1024);
+      const { base64, mimeType } = await compressImageDataUrl(String(reader.result || ''), 1100);
       setPreviewUrl(base64);
       await analyzeImage(base64, mimeType);
     };
@@ -337,7 +528,9 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
     setName('');
     setFlavor('');
     setSize('');
+    setDetails('');
     setBarcode('');
+    setBarcodeStatus('verified');
     setCategory('أخرى');
     setStock('1');
     setCostPrice('');
@@ -345,6 +538,10 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
     setVisionNote('');
     setVisionError('');
     setSendError('');
+    setNameUnclear(false);
+    setMatchedProduct(null);
+    setMatchType(null);
+    setKeepPricing(true);
     void startCamera();
   };
 
@@ -353,32 +550,68 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
     setSendError('');
     setSentBanner('');
 
-    const cleanName = name.trim();
+    const cleanName = (matchedProduct ? matchedProduct.name : name).trim();
     if (!cleanName) {
-      setSendError('صوّر المنتج أولاً أو أدخل اسمه قبل الإرسال.');
+      setNameUnclear(true);
+      nameInputRef.current?.focus();
+      setSendError(
+        language === 'ar'
+          ? 'صوّر المنتج أولاً أو أدخل اسمه قبل الإرسال.'
+          : 'Scan a product or enter its name before sending.'
+      );
       return;
     }
 
-    const saleNum = Number(salePrice);
-    if (!Number.isFinite(saleNum) || saleNum <= 0) {
-      setSendError('أدخل سعر البيع أولاً.');
+    const qtyNum = Math.max(1, parseInt(stock, 10) || 1);
+    const useExistingPrices = Boolean(matchedProduct && keepPricing);
+
+    const finalCostPrice = useExistingPrices
+      ? matchedProduct!.costPrice
+      : Math.max(0, Number(costPrice) || 0);
+    const finalCostCurrency = useExistingPrices ? matchedProduct!.costCurrency : costCurrency;
+    const finalSalePrice = useExistingPrices
+      ? matchedProduct!.salePrice
+      : Number(salePrice);
+    const finalSaleCurrency = useExistingPrices ? matchedProduct!.saleCurrency : saleCurrency;
+
+    if (!Number.isFinite(finalSalePrice) || finalSalePrice <= 0) {
+      setSendError(
+        language === 'ar' ? 'أدخل سعر البيع أولاً.' : 'Please enter a valid sale price.'
+      );
       return;
     }
+
+    const trimmedBarcode = barcode.trim();
+    const effectiveBarcodeStatus: BarcodeStatus = matchedProduct
+      ? trimmedBarcode
+        ? barcodeStatus === 'generated'
+          ? 'generated'
+          : 'verified'
+        : 'pending_barcode'
+      : trimmedBarcode
+      ? barcodeStatus === 'generated'
+        ? 'generated'
+        : 'verified'
+      : 'pending_barcode';
 
     const entry: OutboxEntry = {
       clientEventId: `mob_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
       room: roomId,
       product: {
-        barcode: barcode.trim(),
+        barcode: trimmedBarcode,
+        barcodeStatus: effectiveBarcodeStatus,
         name: cleanName,
-        flavor: flavor.trim(),
-        size: size.trim(),
+        flavor: (matchedProduct ? matchedProduct.flavor : flavor).trim(),
+        size: (matchedProduct ? matchedProduct.size : size).trim(),
+        details: details.trim() || undefined,
         category,
-        stock: Math.max(0, parseInt(stock, 10) || 1),
-        costPrice: Math.max(0, Number(costPrice) || 0),
-        costCurrency,
-        salePrice: saleNum,
-        saleCurrency,
+        stock: qtyNum,
+        costPrice: finalCostPrice,
+        costCurrency: finalCostCurrency,
+        salePrice: finalSalePrice,
+        saleCurrency: finalSaleCurrency,
+        matchedProductId: matchedProduct?.id,
+        keepPricing: matchedProduct ? keepPricing : false,
       },
     };
 
@@ -390,27 +623,45 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
         body: JSON.stringify(entry),
       });
 
-      const data = (await res.json()) as { ok?: boolean; error?: string; deliveredToDesktop?: boolean };
+      const data = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        deliveredToDesktop?: boolean;
+      };
       if (!res.ok) {
-        setSendError(data.error || 'تعذر الإرسال إلى الكمبيوتر.');
+        setSendError(
+          data.error ||
+            (language === 'ar' ? 'تعذر الإرسال إلى الكمبيوتر.' : 'Failed to send to desktop.')
+        );
         return;
       }
 
       playScanSuccess(true);
       setSentCount((c) => c + 1);
       setSentBanner(
-        data.deliveredToDesktop
-          ? `تم إرسال «${cleanName}» مباشرة إلى الكمبيوتر`
-          : `تم حفظ «${cleanName}» وسيصل للكمبيوتر فور اتصاله`
+        matchedProduct
+          ? language === 'ar'
+            ? `تمت إضافة +${qtyNum} إلى «${cleanName}»${keepPricing ? ' بنفس التسعير' : ' بتسعير محدث'}`
+            : `Added +${qtyNum} to "${cleanName}"${keepPricing ? ' (same pricing)' : ' (updated pricing)'}`
+          : data.deliveredToDesktop
+          ? language === 'ar'
+            ? `تم إرسال «${cleanName}» مباشرة إلى الكمبيوتر`
+            : `Sent "${cleanName}" directly to desktop`
+          : language === 'ar'
+          ? `تم حفظ «${cleanName}» وسيصل للكمبيوتر فور اتصاله`
+          : `Saved "${cleanName}" — will arrive when desktop connects`
       );
-      window.setTimeout(() => setSentBanner(''), 3500);
+      window.setTimeout(() => setSentBanner(''), 3600);
       resetFormAndReopenCamera();
     } catch {
-      // Queue locally offline so zero work is lost
       const next = [...loadOutbox(), entry];
       saveOutbox(next);
       setOutboxCount(next.length);
-      setSentBanner(`تم حفظ «${cleanName}» مؤقتاً وسيُرسل فور عودة الإنترنت`);
+      setSentBanner(
+        language === 'ar'
+          ? `تم حفظ «${cleanName}» مؤقتاً وسيُرسل فور عودة الإنترنت`
+          : `Queued "${cleanName}" offline — will sync automatically`
+      );
       window.setTimeout(() => setSentBanner(''), 4000);
       resetFormAndReopenCamera();
     } finally {
@@ -418,13 +669,21 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
     }
   };
 
+  // Precomputed dual prices for existing match banner
+  const matchedCostDual = matchedProduct
+    ? getDualPrices(matchedProduct.costPrice, matchedProduct.costCurrency, exchangeRate, 1000)
+    : null;
+  const matchedSaleDual = matchedProduct
+    ? getDualPrices(matchedProduct.salePrice, matchedProduct.saleCurrency, exchangeRate, 1000)
+    : null;
+
   return (
     <div className="min-h-screen flex flex-col bg-[#F6F7F9] dark:bg-[#0B1117] text-slate-900 dark:text-slate-100">
       {/* Minimal Mobile Top Bar */}
-      <header className="sticky top-0 z-20 flex items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121A24] px-4 py-3">
+      <header className="sticky top-0 z-20 flex items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121A24] px-3.5 py-2.5">
         <div className="min-w-0">
-          <div className="font-display text-base font-bold leading-tight truncate">
-            رصيد — ماسح الجوال
+          <div className="font-display text-sm font-bold leading-tight truncate">
+            {t.mobileBrand}
           </div>
           <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5 mt-0.5">
             {!editingRoom ? (
@@ -461,7 +720,7 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
                   type="submit"
                   className="rounded bg-teal-700 px-1.5 py-0.5 text-[10px] text-white cursor-pointer"
                 >
-                  ربط
+                  {language === 'ar' ? 'ربط' : 'Link'}
                 </button>
               </form>
             )}
@@ -474,20 +733,31 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
               }
             >
               {presence.desktopCount > 0
-                ? 'متصل بالكمبيوتر'
+                ? t.connectedToPc
                 : connected
-                ? 'بانتظار فتح الكمبيوتر'
-                : 'جارٍ الاتصال...'}
+                ? t.waitingPc
+                : t.connecting}
             </span>
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1 shrink-0">
+          {/* Small top language switcher button */}
+          <button
+            type="button"
+            onClick={onToggleLanguage}
+            className="flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2 py-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+            title={language === 'ar' ? 'Switch to English' : 'التبديل للعربية'}
+          >
+            <Globe className="h-3.5 w-3.5" />
+            <span>{language === 'ar' ? 'EN' : 'عربي'}</span>
+          </button>
+
           <button
             type="button"
             onClick={onToggleTheme}
-            className="rounded-lg p-2 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-            aria-label="تبديل المظهر"
+            className="rounded-lg p-1.5 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            aria-label="Toggle theme"
           >
             {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
           </button>
@@ -495,21 +765,20 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
           <button
             type="button"
             onClick={onExitToDesktop}
-            className="flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
-            title="العودة لواجهة الكمبيوتر"
+            className="flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2 py-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
           >
-            <ArrowRight className="h-3.5 w-3.5" />
-            <span>الكمبيوتر</span>
+            {isRtl ? <ArrowRight className="h-3.5 w-3.5" /> : <ArrowLeft className="h-3.5 w-3.5" />}
+            <span>{t.backToPc}</span>
           </button>
         </div>
       </header>
 
-      {/* Single Focused Mobile Screen */}
-      <main className="flex-1 w-full max-w-lg mx-auto px-4 py-5 space-y-5">
+      {/* Single Focused Mobile Screen: Camera + Quantity + Pricing Only */}
+      <main className="flex-1 w-full max-w-lg mx-auto px-4 py-4 space-y-4">
         {!isOnline && (
           <div className="flex items-center gap-2 rounded-xl border border-amber-400/50 bg-amber-50 dark:bg-amber-950/30 px-3.5 py-2.5 text-xs font-medium text-amber-800 dark:text-amber-300">
             <WifiOff className="h-4 w-4 shrink-0" />
-            <span>أنت بدون إنترنت — ستُحفظ المنتجات مؤقتاً وتُرسل تلقائياً فور الاتصال.</span>
+            <span>{t.offlineBannerMobile}</span>
           </div>
         )}
 
@@ -520,8 +789,8 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
           </div>
         )}
 
-        {/* Camera Stage / Huge Capture Button */}
-        <section className="space-y-3">
+        {/* Camera Stage / Huge Back-of-Pack Capture Button */}
+        <section className="space-y-2.5">
           {cameraActive ? (
             <div className="space-y-2.5">
               <div className="relative overflow-hidden rounded-2xl bg-black aspect-[4/3] border border-slate-800 flex items-center justify-center">
@@ -539,60 +808,59 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
                   className="col-span-2 flex items-center justify-center gap-2 rounded-xl bg-teal-700 py-3.5 text-base font-bold text-white hover:bg-teal-800 active:scale-[0.98] transition-all cursor-pointer"
                 >
                   <Camera className="h-5 w-5" />
-                  <span>التقاط الصورة</span>
+                  <span>{t.captureBtn}</span>
                 </button>
                 <button
                   type="button"
                   onClick={stopCamera}
                   className="rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#121A24] py-3.5 text-sm font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
                 >
-                  إغلاق
+                  {t.close}
                 </button>
               </div>
             </div>
           ) : (
-            <div className="space-y-2.5">
+            <div className="space-y-2">
               {previewUrl && (
-                <div className="overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121A24] p-2 flex items-center gap-3">
+                <div className="overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121A24] p-2.5 flex items-center gap-3">
                   <img
                     src={previewUrl}
-                    alt="صورة المنتج"
+                    alt={t.productName}
                     className="h-20 w-20 rounded-xl object-cover shrink-0 border border-slate-200 dark:border-slate-700"
                   />
                   <div className="min-w-0 flex-1 text-xs">
                     {analyzing ? (
                       <div className="flex items-center gap-2 font-semibold text-teal-700 dark:text-teal-400">
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                        <span>جاري قراءة العبوة بالذكاء الاصطناعي...</span>
+                        <Loader2 className="h-4 w-4 animate-spin shrink-0" />
+                        <span>{t.analyzingBoth}</span>
                       </div>
                     ) : visionError ? (
                       <p className="text-amber-700 dark:text-amber-400 font-medium">{visionError}</p>
                     ) : (
                       <p className="text-emerald-700 dark:text-emerald-400 font-medium">
-                        {visionNote || 'تم التقاط الصورة بنجاح.'}
+                        {visionNote}
                       </p>
                     )}
                   </div>
                 </div>
               )}
 
-              {/* Huge Primary Capture Button */}
               <button
                 type="button"
                 onClick={() => void startCamera()}
-                className="w-full flex items-center justify-center gap-3 rounded-2xl bg-slate-900 dark:bg-slate-100 py-5 text-lg font-bold text-white dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-white active:scale-[0.99] transition-all shadow-sm cursor-pointer"
+                className="w-full flex items-center justify-center gap-3 rounded-2xl bg-slate-900 dark:bg-slate-100 py-5 text-base sm:text-lg font-bold text-white dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-white active:scale-[0.99] transition-all shadow-sm cursor-pointer"
               >
-                <Camera className="h-6 w-6" />
-                <span>{previewUrl ? 'تصوير المنتج من جديد' : 'تصوير المنتج بالكاميرا'}</span>
+                <Camera className="h-6 w-6 shrink-0" />
+                <span>{previewUrl ? t.retakePhoto : t.scanBackBtn}</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="w-full flex items-center justify-center gap-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#121A24] py-3 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                className="w-full flex items-center justify-center gap-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#121A24] py-2.5 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
               >
-                <Upload className="h-4 w-4" />
-                <span>أو رفع صورة / كاميرا الهاتف</span>
+                <Upload className="h-4 w-4 shrink-0" />
+                <span>{t.uploadOrCamera}</span>
               </button>
 
               <input
@@ -609,175 +877,380 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
               />
 
               {cameraError && (
-                <p className="text-xs text-center text-amber-700 dark:text-amber-400">{cameraError}</p>
+                <p className="text-xs text-center text-amber-700 dark:text-amber-400">
+                  {cameraError}
+                </p>
               )}
             </div>
           )}
         </section>
 
-        {/* Extracted Fields + Strictly Quantity / Purchase Price / Sale Price */}
+        {/* Immediate Entry Card: Existing Product Flow vs New Product Flow */}
         <form
+          ref={formRef}
           onSubmit={(e) => void handleSendToDesktop(e)}
           className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121A24] p-4 space-y-4"
         >
-          {/* Compact Auto-Filled Product Details */}
-          <div className="space-y-3 pb-3 border-b border-slate-100 dark:border-slate-800">
-            <div>
-              <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">
-                اسم المنتج (تلقائي من الصورة)
-              </label>
-              <input
-                type="text"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="يُملأ تلقائياً بعد التصوير"
-                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3.5 py-2.5 text-sm font-semibold text-slate-900 dark:text-slate-100 outline-none focus:border-teal-600"
-              />
-            </div>
+          {matchedProduct && matchedCostDual && matchedSaleDual ? (
+            /* === EXISTING PRODUCT MATCHED === */
+            <div className="space-y-4">
+              <div className="rounded-xl border border-emerald-500/40 bg-emerald-50/70 dark:bg-emerald-950/25 p-3.5 space-y-2.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-2 text-emerald-800 dark:text-emerald-300 font-bold text-sm">
+                    <PackageCheck className="h-4 w-4 shrink-0" />
+                    <span>{t.existingBadge}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMatchedProduct(null);
+                      setMatchType(null);
+                      setKeepPricing(false);
+                    }}
+                    className="text-[11px] font-medium text-slate-600 dark:text-slate-400 hover:underline cursor-pointer"
+                  >
+                    {language === 'ar' ? 'ليست نفس المادة؟' : 'Not same item?'}
+                  </button>
+                </div>
 
-            <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <div className="font-bold text-base text-slate-900 dark:text-slate-100">
+                    {matchedProduct.name}
+                  </div>
+                  {(matchedProduct.flavor || matchedProduct.size) && (
+                    <div className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                      {[matchedProduct.flavor, matchedProduct.size].filter(Boolean).join(' · ')}
+                    </div>
+                  )}
+                  <div className="mt-1 flex items-center gap-3 text-xs text-slate-600 dark:text-slate-300 tabular-nums">
+                    <span>
+                      {t.currentStock}{' '}
+                      <strong className="font-mono text-slate-900 dark:text-slate-100">
+                        {matchedProduct.stock}
+                      </strong>
+                    </span>
+                    {matchedProduct.barcode && (
+                      <span className="font-mono text-[11px] text-slate-500" dir="ltr">
+                        {matchedProduct.barcode}
+                      </span>
+                    )}
+                    {matchType === 'attributes' && (
+                      <span className="text-[11px] text-emerald-700 dark:text-emerald-400 font-medium">
+                        {language === 'ar' ? 'مطابقة بالاسم والحجم' : 'Matched by attributes'}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {/* Previous Saved Pricing in Both USD and LBP */}
+                <div className="pt-2 border-t border-emerald-500/25 grid grid-cols-2 gap-2.5 text-xs">
+                  <div>
+                    <div className="text-slate-500 dark:text-slate-400">{t.purchasePrice}</div>
+                    <div className="font-mono font-bold text-slate-800 dark:text-slate-200 tabular-nums mt-0.5" dir="ltr">
+                      {formatUsd(matchedCostDual.usd)}
+                    </div>
+                    <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                      {formatLbp(matchedCostDual.lbp, 1000, language)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-slate-500 dark:text-slate-400">{t.salePrice}</div>
+                    <div className="font-mono font-bold text-teal-800 dark:text-teal-300 tabular-nums mt-0.5" dir="ltr">
+                      {formatUsd(matchedSaleDual.usd)}
+                    </div>
+                    <div className="font-mono text-[11px] text-teal-700/80 dark:text-teal-400/80 tabular-nums">
+                      {formatLbp(matchedSaleDual.lbp, 1000, language)}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Quantity to Add */}
               <div>
-                <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
-                  النكهة / الطعمة
+                <label className="block text-sm font-bold text-slate-900 dark:text-slate-100 mb-1.5">
+                  {t.addedQtyLabel}
                 </label>
                 <input
-                  type="text"
-                  value={flavor}
-                  onChange={(e) => setFlavor(e.target.value)}
-                  placeholder="اختياري"
-                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 outline-none focus:border-teal-600"
+                  ref={stockInputRef}
+                  type="number"
+                  inputMode="numeric"
+                  min="1"
+                  value={stock}
+                  onChange={(e) => setStock(e.target.value)}
+                  className="w-full rounded-xl border-2 border-teal-600/60 bg-white dark:bg-slate-900 px-4 py-3 font-mono text-2xl font-bold text-center text-slate-900 dark:text-slate-100 outline-none focus:border-teal-600 tabular-nums"
+                  dir="ltr"
                 />
               </div>
-              <div>
-                <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
-                  الحجم / الوزن
-                </label>
-                <input
-                  type="text"
-                  value={size}
-                  onChange={(e) => setSize(e.target.value)}
-                  placeholder="اختياري"
-                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 outline-none focus:border-teal-600"
-                />
-              </div>
-            </div>
 
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <label className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                  الباركود
-                </label>
+              {/* Two Clear Pricing Choice Buttons */}
+              <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
-                  onClick={() => setBarcode(generateUniqueBarcode('EAN13'))}
-                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+                  onClick={() => setKeepPricing(true)}
+                  className={`rounded-xl border-2 px-3 py-3 text-xs font-bold transition-all cursor-pointer ${
+                    keepPricing
+                      ? 'border-emerald-600 bg-emerald-600 text-white shadow-sm'
+                      : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-emerald-500/60'
+                  }`}
                 >
-                  <RefreshCw className="h-3 w-3" />
-                  <span>توليد باركود تلقائي</span>
+                  {t.keepPricing}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setKeepPricing(false)}
+                  className={`rounded-xl border-2 px-3 py-3 text-xs font-bold transition-all cursor-pointer ${
+                    !keepPricing
+                      ? 'border-amber-600 bg-amber-600 text-white shadow-sm'
+                      : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-amber-500/60'
+                  }`}
+                >
+                  {t.changePricing}
                 </button>
               </div>
-              <input
-                type="text"
-                value={barcode}
-                onChange={(e) => setBarcode(e.target.value)}
-                placeholder="يُقرأ تلقائياً أو يُولّد"
-                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 font-mono text-xs text-slate-900 dark:text-slate-100 outline-none focus:border-teal-600 tabular-nums"
-                dir="ltr"
-              />
-              {barcode.trim().length >= 4 && (
-                <div className="mt-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white p-2 flex justify-center">
-                  <BarcodeSvg value={barcode.trim()} format="EAN13" height={34} width={1.4} fontSize={11} margin={1} />
+            </div>
+          ) : (
+            /* === NEW PRODUCT FLOW === */
+            <div className="space-y-3 pb-3 border-b border-slate-100 dark:border-slate-800">
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                  {t.productName} *
+                </label>
+                <input
+                  ref={nameInputRef}
+                  type="text"
+                  value={name}
+                  onChange={(e) => {
+                    setName(e.target.value);
+                    if (e.target.value.trim()) setNameUnclear(false);
+                  }}
+                  placeholder={
+                    language === 'ar'
+                      ? 'يُملأ تلقائياً بعد التصوير'
+                      : 'Auto-filled after scanning'
+                  }
+                  className={`w-full rounded-xl px-3.5 py-2.5 text-sm font-semibold text-slate-900 dark:text-slate-100 outline-none transition-colors ${
+                    nameUnclear
+                      ? 'border-2 border-amber-500 bg-amber-50/70 dark:bg-amber-950/25 focus:border-amber-600'
+                      : 'border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 focus:border-teal-600'
+                  }`}
+                />
+                {nameUnclear && (
+                  <p className="mt-1 flex items-center gap-1 text-[11px] font-medium text-amber-700 dark:text-amber-400">
+                    <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                    <span>{t.productNameHintMissing}</span>
+                  </p>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                    {t.flavorLabel}
+                  </label>
+                  <input
+                    type="text"
+                    value={flavor}
+                    onChange={(e) => setFlavor(e.target.value)}
+                    placeholder={language === 'ar' ? 'اختياري' : 'Optional'}
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 outline-none focus:border-teal-600"
+                  />
                 </div>
-              )}
-            </div>
-          </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                    {t.sizeLabel}
+                  </label>
+                  <input
+                    type="text"
+                    value={size}
+                    onChange={(e) => setSize(e.target.value)}
+                    placeholder={language === 'ar' ? 'اختياري' : 'Optional'}
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 outline-none focus:border-teal-600"
+                  />
+                </div>
+              </div>
 
-          {/* 3 Clear Entry Fields: Quantity, Purchase Price, Sale Price */}
-          <div>
-            <label className="block text-sm font-bold text-slate-900 dark:text-slate-100 mb-1.5">
-              الكمية
-            </label>
-            <input
-              ref={stockInputRef}
-              type="number"
-              inputMode="numeric"
-              min="1"
-              value={stock}
-              onChange={(e) => setStock(e.target.value)}
-              className="w-full rounded-xl border-2 border-teal-600/50 bg-white dark:bg-slate-900 px-4 py-3 font-mono text-xl font-bold text-center text-slate-900 dark:text-slate-100 outline-none focus:border-teal-600 tabular-nums"
-              dir="ltr"
-            />
-          </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                  {t.detailsLabel}
+                </label>
+                <input
+                  type="text"
+                  value={details}
+                  onChange={(e) => setDetails(e.target.value)}
+                  placeholder={
+                    language === 'ar'
+                      ? 'المكونات، بلد المنشأ، ملاحظات العبوة...'
+                      : 'Origin, pack notes, ingredients...'
+                  }
+                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 outline-none focus:border-teal-600"
+                />
+              </div>
 
-          <div>
-            <div className="flex items-center justify-between mb-1.5">
-              <label className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                سعر الشراء (اختياري)
-              </label>
-              <div className="flex items-center gap-1 rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5">
-                {(['USD', 'LBP'] as Currency[]).map((cur) => (
-                  <button
-                    key={cur}
-                    type="button"
-                    onClick={() => setCostCurrency(cur)}
-                    className={`rounded-md px-3 py-1 text-xs font-bold transition-colors cursor-pointer ${
-                      costCurrency === cur
-                        ? 'bg-white dark:bg-slate-900 text-teal-800 dark:text-teal-300 shadow-sm'
-                        : 'text-slate-500 dark:text-slate-400'
-                    }`}
-                  >
-                    {cur}
-                  </button>
-                ))}
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                  {t.barcodeLabel}
+                </label>
+                <input
+                  type="text"
+                  value={barcode}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setBarcode(v);
+                    setBarcodeStatus(v.trim() ? 'verified' : 'pending_barcode');
+                  }}
+                  placeholder={
+                    language === 'ar'
+                      ? 'يُقرأ تلقائياً أو اختر إجراءً أدناه'
+                      : 'Auto-read or choose an option below'
+                  }
+                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 font-mono text-xs text-slate-900 dark:text-slate-100 outline-none focus:border-teal-600 tabular-nums"
+                  dir="ltr"
+                />
+
+                {!barcode.trim() && (
+                  <div className="mt-2 grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBarcode(generateUniqueBarcode('EAN13'));
+                        setBarcodeStatus('generated');
+                      }}
+                      className="flex items-center justify-center gap-1 rounded-lg border border-teal-600/40 bg-teal-50/70 dark:bg-teal-950/30 px-2.5 py-2 text-[11px] font-semibold text-teal-800 dark:text-teal-300 cursor-pointer"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5 shrink-0" />
+                      <span>{t.genAutoBarcode}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBarcode('');
+                        setBarcodeStatus('pending_barcode');
+                      }}
+                      className={`flex items-center justify-center gap-1 rounded-lg border px-2.5 py-2 text-[11px] font-semibold cursor-pointer ${
+                        barcodeStatus === 'pending_barcode'
+                          ? 'border-amber-500 bg-amber-100/80 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300'
+                          : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      <Clock className="h-3.5 w-3.5 shrink-0" />
+                      <span>{t.savePendingBarcode}</span>
+                    </button>
+                  </div>
+                )}
+
+                {!barcode.trim() && barcodeStatus === 'pending_barcode' && (
+                  <p className="mt-1.5 text-[11px] text-amber-700 dark:text-amber-400">
+                    {t.pendingBarcodeSavedNote}
+                  </p>
+                )}
+
+                {barcode.trim().length >= 4 && (
+                  <div className="mt-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white p-2 flex justify-center">
+                    <BarcodeSvg
+                      value={barcode.trim()}
+                      format="EAN13"
+                      height={34}
+                      width={1.4}
+                      fontSize={11}
+                      margin={1}
+                    />
+                  </div>
+                )}
+              </div>
+
+              {/* Quantity for new product */}
+              <div className="pt-2">
+                <label className="block text-sm font-bold text-slate-900 dark:text-slate-100 mb-1.5">
+                  {t.qtyLabel}
+                </label>
+                <input
+                  ref={stockInputRef}
+                  type="number"
+                  inputMode="numeric"
+                  min="1"
+                  value={stock}
+                  onChange={(e) => setStock(e.target.value)}
+                  className="w-full rounded-xl border-2 border-teal-600/50 bg-white dark:bg-slate-900 px-4 py-3 font-mono text-xl font-bold text-center text-slate-900 dark:text-slate-100 outline-none focus:border-teal-600 tabular-nums"
+                  dir="ltr"
+                />
               </div>
             </div>
-            <input
-              type="number"
-              inputMode="decimal"
-              min="0"
-              step="any"
-              value={costPrice}
-              onChange={(e) => setCostPrice(e.target.value)}
-              placeholder={costCurrency === 'USD' ? '0.00' : '0'}
-              className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-4 py-3 font-mono text-lg font-semibold text-slate-900 dark:text-slate-100 outline-none focus:border-teal-600 tabular-nums"
-              dir="ltr"
-            />
-          </div>
+          )}
 
-          <div>
-            <div className="flex items-center justify-between mb-1.5">
-              <label className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                سعر البيع *
-              </label>
-              <div className="flex items-center gap-1 rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5">
-                {(['USD', 'LBP'] as Currency[]).map((cur) => (
-                  <button
-                    key={cur}
-                    type="button"
-                    onClick={() => setSaleCurrency(cur)}
-                    className={`rounded-md px-3 py-1 text-xs font-bold transition-colors cursor-pointer ${
-                      saleCurrency === cur
-                        ? 'bg-white dark:bg-slate-900 text-teal-800 dark:text-teal-300 shadow-sm'
-                        : 'text-slate-500 dark:text-slate-400'
-                    }`}
-                  >
-                    {cur}
-                  </button>
-                ))}
+          {/* Cost & Sale Price Inputs (shown for new product OR when changing pricing on existing) */}
+          {(!matchedProduct || !keepPricing) && (
+            <div className="space-y-3.5">
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                    {t.purchasePrice} ({language === 'ar' ? 'اختياري' : 'optional'})
+                  </label>
+                  <div className="flex items-center gap-1 rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5">
+                    {(['USD', 'LBP'] as Currency[]).map((cur) => (
+                      <button
+                        key={cur}
+                        type="button"
+                        onClick={() => setCostCurrency(cur)}
+                        className={`rounded-md px-3 py-1 text-xs font-bold transition-colors cursor-pointer ${
+                          costCurrency === cur
+                            ? 'bg-white dark:bg-slate-900 text-teal-800 dark:text-teal-300 shadow-sm'
+                            : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        {cur}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  min="0"
+                  step="any"
+                  value={costPrice}
+                  onChange={(e) => setCostPrice(e.target.value)}
+                  placeholder={costCurrency === 'USD' ? '0.00' : '0'}
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-4 py-3 font-mono text-lg font-semibold text-slate-900 dark:text-slate-100 outline-none focus:border-teal-600 tabular-nums"
+                  dir="ltr"
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                    {t.salePrice} *
+                  </label>
+                  <div className="flex items-center gap-1 rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5">
+                    {(['USD', 'LBP'] as Currency[]).map((cur) => (
+                      <button
+                        key={cur}
+                        type="button"
+                        onClick={() => setSaleCurrency(cur)}
+                        className={`rounded-md px-3 py-1 text-xs font-bold transition-colors cursor-pointer ${
+                          saleCurrency === cur
+                            ? 'bg-white dark:bg-slate-900 text-teal-800 dark:text-teal-300 shadow-sm'
+                            : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        {cur}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  min="0"
+                  step="any"
+                  value={salePrice}
+                  onChange={(e) => setSalePrice(e.target.value)}
+                  placeholder={saleCurrency === 'USD' ? '0.00' : '0'}
+                  className="w-full rounded-xl border-2 border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-4 py-3 font-mono text-xl font-bold text-slate-900 dark:text-slate-100 outline-none focus:border-teal-600 tabular-nums"
+                  dir="ltr"
+                />
               </div>
             </div>
-            <input
-              type="number"
-              inputMode="decimal"
-              min="0"
-              step="any"
-              value={salePrice}
-              onChange={(e) => setSalePrice(e.target.value)}
-              placeholder={saleCurrency === 'USD' ? '0.00' : '0'}
-              className="w-full rounded-xl border-2 border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-4 py-3 font-mono text-xl font-bold text-slate-900 dark:text-slate-100 outline-none focus:border-teal-600 tabular-nums"
-              dir="ltr"
-            />
-          </div>
+          )}
 
           {sendError && (
             <p className="text-xs font-semibold text-red-600 dark:text-red-400 text-center">
@@ -785,22 +1258,25 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
             </p>
           )}
 
-          {/* Giant Send to PC Button */}
           <button
             type="submit"
             disabled={sending || analyzing}
             className="w-full flex items-center justify-center gap-2 rounded-2xl bg-teal-700 py-4 text-base font-bold text-white hover:bg-teal-800 disabled:opacity-50 active:scale-[0.99] transition-all cursor-pointer"
           >
             {sending ? <Loader2 className="h-5 w-5 animate-spin" /> : <Send className="h-5 w-5" />}
-            <span>{sending ? 'جاري الإرسال...' : 'إرسال إلى الكمبيوتر'}</span>
+            <span>{sending ? t.sending : t.sendToPc}</span>
           </button>
 
           {(sentCount > 0 || outboxCount > 0) && (
             <div className="flex items-center justify-center gap-3 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-              {sentCount > 0 && <span>تم إرسال: {sentCount}</span>}
+              {sentCount > 0 && (
+                <span>
+                  {t.sentCountLabel} {sentCount}
+                </span>
+              )}
               {outboxCount > 0 && (
                 <span className="text-amber-700 dark:text-amber-400 font-medium">
-                  بانتظار الإرسال: {outboxCount}
+                  {t.queuedOutboxLabel} {outboxCount}
                 </span>
               )}
             </div>

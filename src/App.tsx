@@ -4,17 +4,21 @@ import {
   DEFAULT_SETTINGS,
   type AppSettings,
   type AppView,
+  type BarcodeStatus,
   type CartItem,
+  type CatalogProductSummary,
   type Currency,
   type LabelSettings,
   type PaperSize,
   type PendingScan,
+  type PriceHistoryEntry,
   type Product,
   type SaleItem,
   type SaleRecord,
   type SyncPresence,
   type SyncProductPayload,
 } from './types';
+import { getInitialLanguage, persistLanguage, STRINGS } from './i18n/translations';
 import {
   clearAllDataAndReset,
   deletePendingScan,
@@ -97,7 +101,10 @@ export default function App() {
   const isOnline = useOnlineStatus();
   const [loaded, setLoaded] = useState(false);
   const [activeView, setActiveView] = useState<AppView>('pos');
-  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [settings, setSettings] = useState<AppSettings>(() => ({
+    ...DEFAULT_SETTINGS,
+    language: getInitialLanguage(),
+  }));
   const [products, setProducts] = useState<Product[]>([]);
   const [sales, setSales] = useState<SaleRecord[]>([]);
   const [pendingScans, setPendingScans] = useState<PendingScan[]>([]);
@@ -182,10 +189,19 @@ export default function App() {
       });
   }, []);
 
-  // Sync Tailwind dark class on <html>
+  const lang = settings.language || 'ar';
+  const t = STRINGS[lang];
+
+  // Sync Tailwind dark class AND dynamic RTL/LTR direction on <html>
   useEffect(() => {
     document.documentElement.classList.toggle('dark', settings.theme === 'dark');
   }, [settings.theme]);
+
+  useEffect(() => {
+    document.documentElement.lang = lang;
+    document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
+    persistLanguage(lang);
+  }, [lang]);
 
   // Process incoming product pushed from paired Mobile Scanner (idempotent!)
   const ingestMobileProduct = useCallback(
@@ -197,34 +213,111 @@ export default function App() {
       saveProcessedEventIds(processedEventsRef.current);
 
       const now = Date.now();
-      const existing = incoming.barcode
-        ? productsRef.current.find((p) => p.barcode && p.barcode === incoming.barcode)
-        : undefined;
+      const existing =
+        (incoming.matchedProductId
+          ? productsRef.current.find((p) => p.id === incoming.matchedProductId)
+          : undefined) ||
+        (incoming.barcode
+          ? productsRef.current.find((p) => p.barcode && p.barcode === incoming.barcode)
+          : undefined);
 
+      const addedQty = Math.max(0, incoming.stock || 0);
+      let priceUpdated = false;
       let savedProd: Product;
+
       if (existing) {
+        const shouldKeep = incoming.keepPricing === true;
+        const nextCostPrice = shouldKeep
+          ? existing.costPrice
+          : incoming.costPrice > 0
+          ? incoming.costPrice
+          : existing.costPrice;
+        const nextCostCurrency = shouldKeep
+          ? existing.costCurrency
+          : incoming.costPrice > 0
+          ? incoming.costCurrency
+          : existing.costCurrency;
+        const nextSalePrice = shouldKeep
+          ? existing.salePrice
+          : incoming.salePrice > 0
+          ? incoming.salePrice
+          : existing.salePrice;
+        const nextSaleCurrency = shouldKeep
+          ? existing.saleCurrency
+          : incoming.salePrice > 0
+          ? incoming.saleCurrency
+          : existing.saleCurrency;
+
+        priceUpdated =
+          !shouldKeep &&
+          (nextCostPrice !== existing.costPrice ||
+            nextCostCurrency !== existing.costCurrency ||
+            nextSalePrice !== existing.salePrice ||
+            nextSaleCurrency !== existing.saleCurrency);
+
+        const nextHistory: PriceHistoryEntry[] = existing.priceHistory
+          ? [...existing.priceHistory]
+          : [];
+        if (priceUpdated) {
+          nextHistory.unshift({
+            at: now,
+            exchangeRate: settings.exchangeRate,
+            oldCostPrice: existing.costPrice,
+            oldCostCurrency: existing.costCurrency,
+            newCostPrice: nextCostPrice,
+            newCostCurrency: nextCostCurrency,
+            oldSalePrice: existing.salePrice,
+            oldSaleCurrency: existing.saleCurrency,
+            newSalePrice: nextSalePrice,
+            newSaleCurrency: nextSaleCurrency,
+            addedStock: addedQty,
+            source: 'mobile',
+          });
+        }
+
+        const resolvedBarcode = existing.barcode || incoming.barcode || '';
+        const resolvedStatus: BarcodeStatus =
+          existing.barcodeStatus && existing.barcode
+            ? existing.barcodeStatus
+            : resolvedBarcode
+            ? incoming.barcodeStatus || 'verified'
+            : 'pending_barcode';
+
         savedProd = {
           ...existing,
-          name: incoming.name || existing.name,
-          flavor: incoming.flavor || existing.flavor,
-          size: incoming.size || existing.size,
+          barcode: resolvedBarcode,
+          barcodeStatus: resolvedStatus,
+          name: existing.name || incoming.name,
+          flavor: existing.flavor || incoming.flavor,
+          size: existing.size || incoming.size,
+          details: incoming.details || existing.details,
           category: incoming.category || existing.category,
-          stock: existing.stock + (incoming.stock || 0),
-          costPrice: incoming.costPrice > 0 ? incoming.costPrice : existing.costPrice,
-          costCurrency: incoming.costPrice > 0 ? incoming.costCurrency : existing.costCurrency,
-          salePrice: incoming.salePrice > 0 ? incoming.salePrice : existing.salePrice,
-          saleCurrency: incoming.salePrice > 0 ? incoming.saleCurrency : existing.saleCurrency,
+          stock: existing.stock + addedQty,
+          costPrice: nextCostPrice,
+          costCurrency: nextCostCurrency,
+          salePrice: nextSalePrice,
+          saleCurrency: nextSaleCurrency,
+          priceHistory: nextHistory.length > 0 ? nextHistory.slice(0, 50) : undefined,
           updatedAt: now,
         };
       } else {
+        const resolvedBarcode = (incoming.barcode || '').trim();
+        const resolvedStatus: BarcodeStatus = resolvedBarcode
+          ? incoming.barcodeStatus === 'generated'
+            ? 'generated'
+            : 'verified'
+          : 'pending_barcode';
+
         savedProd = {
           id: `mob_${now}_${Math.random().toString(36).slice(2, 6)}`,
-          barcode: incoming.barcode,
+          barcode: resolvedBarcode,
+          barcodeStatus: resolvedStatus,
           name: incoming.name,
           flavor: incoming.flavor,
           size: incoming.size,
+          details: incoming.details || undefined,
           category: incoming.category || 'أخرى',
-          stock: Math.max(0, incoming.stock || 0),
+          stock: addedQty,
           costPrice: Math.max(0, incoming.costPrice || 0),
           costCurrency: incoming.costCurrency,
           salePrice: incoming.salePrice,
@@ -245,17 +338,21 @@ export default function App() {
 
       showToast(
         existing
-          ? `وارد من الموبايل: تم تحديث «${savedProd.name}» (+${incoming.stock} قطعة)`
-          : `وارد من الموبايل: تمت إضافة «${savedProd.name}» (${incoming.stock} قطعة)`,
+          ? lang === 'ar'
+            ? `وارد من الموبايل: تم تحديث «${savedProd.name}» (+${addedQty})${priceUpdated ? ' وتحديث التسعير' : ''}`
+            : `From Mobile: updated "${savedProd.name}" (+${addedQty})${priceUpdated ? ' with new pricing' : ''}`
+          : lang === 'ar'
+          ? `وارد من الموبايل: تمت إضافة «${savedProd.name}» (${addedQty})`
+          : `From Mobile: added "${savedProd.name}" (${addedQty})`,
         'success',
         {
-          label: 'عرض في المخزون',
+          label: lang === 'ar' ? 'عرض في المخزون' : 'View Inventory',
           onClick: () => setActiveView('inventory'),
         }
       );
       return true;
     },
-    [settings.soundEnabled, showToast]
+    [lang, settings.exchangeRate, settings.soundEnabled, showToast]
   );
 
   // Subscribe desktop to real-time SSE room
@@ -325,10 +422,41 @@ export default function App() {
     };
   }, [loaded, isMobileMode, roomId, ingestMobileProduct]);
 
+  // Push Desktop product catalog summary to SSE room so Mobile can match existing items instantly
+  useEffect(() => {
+    if (!loaded || isMobileMode || !roomId || roomId.length < 4) return;
+    const timer = window.setTimeout(() => {
+      const catalog: CatalogProductSummary[] = products.map((p) => ({
+        id: p.id,
+        barcode: p.barcode,
+        name: p.name,
+        flavor: p.flavor,
+        size: p.size,
+        category: p.category,
+        stock: p.stock,
+        costPrice: p.costPrice,
+        costCurrency: p.costCurrency,
+        salePrice: p.salePrice,
+        saleCurrency: p.saleCurrency,
+      }));
+      void fetch('/api/sync/catalog', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ room: roomId, catalog }),
+      }).catch(() => {});
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [loaded, isMobileMode, roomId, products]);
+
   const updateSettings = useCallback((next: AppSettings) => {
     setSettings(next);
     void saveSettings(next);
   }, []);
+
+  const toggleLanguage = useCallback(() => {
+    const nextLang = (settings.language || 'ar') === 'ar' ? 'en' : 'ar';
+    updateSettings({ ...settings, language: nextLang });
+  }, [settings, updateSettings]);
 
   const openNewProductModal = useCallback(
     (opts?: { barcode?: string; name?: string; openVision?: boolean; pendingScan?: PendingScan }) => {
@@ -384,16 +512,27 @@ export default function App() {
       if (match) {
         if (activeView !== 'pos') setActiveView('pos');
         addProductToCart(match);
-        showToast(`تمت إضافة «${match.name}» إلى الفاتورة`, 'success');
+        showToast(
+          lang === 'ar'
+            ? `تمت إضافة «${match.name}» إلى الفاتورة`
+            : `Added "${match.name}" to invoice`,
+          'success'
+        );
       } else {
         playScanError(settings.soundEnabled);
-        showToast(`الباركود ${barcode} غير مسجل في المخزون`, 'error', {
-          label: 'إضافته كمنتج جديد',
-          onClick: () => openNewProductModal({ barcode }),
-        });
+        showToast(
+          lang === 'ar'
+            ? `الباركود ${barcode} غير مسجل في المخزون`
+            : `Barcode ${barcode} not found in inventory`,
+          'error',
+          {
+            label: lang === 'ar' ? 'إضافته كمنتج جديد' : 'Add as new product',
+            onClick: () => openNewProductModal({ barcode }),
+          }
+        );
       }
     },
-    [products, activeView, productModalOpen, addProductToCart, settings.soundEnabled, showToast, openNewProductModal]
+    [products, activeView, productModalOpen, addProductToCart, settings.soundEnabled, showToast, openNewProductModal, lang]
   );
 
   // Global USB / Bluetooth Barcode Scanner listener (desktop mode only)
@@ -551,9 +690,14 @@ export default function App() {
       playSaleComplete(settings.soundEnabled);
       setReceiptAutoPrint(settings.autoPrintOnSale);
       setReceiptSale(saleRecord);
-      showToast(`تم تسجيل الفاتورة ${invoiceNumber} وخصم الكمية من المخزون`, 'success');
+      showToast(
+        lang === 'ar'
+          ? `تم تسجيل الفاتورة ${invoiceNumber} وخصم الكمية من المخزون`
+          : `Invoice ${invoiceNumber} recorded and stock updated`,
+        'success'
+      );
     },
-    [cart, sales.length, settings, showToast]
+    [cart, sales.length, settings, showToast, lang]
   );
 
   const handleSaveProduct = useCallback(
@@ -568,9 +712,12 @@ export default function App() {
         await deletePendingScan(resolvedPendingScanId);
         setPendingScans((prev) => prev.filter((ps) => ps.id !== resolvedPendingScanId));
       }
-      showToast(`تم حفظ «${product.name}» بنجاح`, 'success');
+      showToast(
+        lang === 'ar' ? `تم حفظ «${product.name}» بنجاح` : `Saved "${product.name}"`,
+        'success'
+      );
     },
-    [showToast]
+    [showToast, lang]
   );
 
   const handleAdjustStock = useCallback(async (product: Product, delta: number) => {
@@ -588,9 +735,14 @@ export default function App() {
     await deleteProductById(deleteTarget.id);
     setProducts((prev) => prev.filter((p) => p.id !== deleteTarget.id));
     setCart((prev) => prev.filter((c) => c.productId !== deleteTarget.id));
-    showToast(`تم حذف «${deleteTarget.name}» من المخزون`, 'info');
+    showToast(
+      lang === 'ar'
+        ? `تم حذف «${deleteTarget.name}» من المخزون`
+        : `Deleted "${deleteTarget.name}" from inventory`,
+      'info'
+    );
     setDeleteTarget(null);
-  }, [deleteTarget, showToast]);
+  }, [deleteTarget, showToast, lang]);
 
   const handleSavePendingScan = useCallback(
     async (imageBase64: string, mimeType: string, note?: string) => {
@@ -603,9 +755,14 @@ export default function App() {
       };
       await savePendingScan(scan);
       setPendingScans((prev) => [scan, ...prev]);
-      showToast('تم حفظ الصورة في قائمة الانتظار لتحليلها لاحقاً عند عودة الإنترنت', 'info');
+      showToast(
+        lang === 'ar'
+          ? 'تم حفظ الصورة في قائمة الانتظار لتحليلها لاحقاً عند عودة الإنترنت'
+          : 'Image saved to queue for later analysis when back online',
+        'info'
+      );
     },
-    [showToast]
+    [showToast, lang]
   );
 
   const handleDeletePendingScan = useCallback(async (id: string) => {
@@ -615,8 +772,11 @@ export default function App() {
 
   const handleExportJson = useCallback(() => {
     exportJsonBackup(products, sales, settings, pendingScans);
-    showToast('تم تصدير النسخة الاحتياطية (JSON) بنجاح', 'success');
-  }, [products, sales, settings, pendingScans, showToast]);
+    showToast(
+      lang === 'ar' ? 'تم تصدير النسخة الاحتياطية (JSON) بنجاح' : 'JSON backup exported',
+      'success'
+    );
+  }, [products, sales, settings, pendingScans, showToast, lang]);
 
   const handleImportJson = useCallback(
     async (file: File) => {
@@ -627,18 +787,33 @@ export default function App() {
         setSales(data.sales);
         if (data.settings) setSettings({ ...DEFAULT_SETTINGS, ...data.settings });
         if (data.pendingScans) setPendingScans(data.pendingScans);
-        showToast(`تمت استعادة ${data.products.length} منتج و ${data.sales.length} فاتورة`, 'success');
+        showToast(
+          lang === 'ar'
+            ? `تمت استعادة ${data.products.length} منتج و ${data.sales.length} فاتورة`
+            : `Restored ${data.products.length} products and ${data.sales.length} invoices`,
+          'success'
+        );
       } catch (err) {
-        showToast(err instanceof Error ? err.message : 'تعذر قراءة ملف النسخة الاحتياطية', 'error');
+        showToast(
+          err instanceof Error
+            ? err.message
+            : lang === 'ar'
+            ? 'تعذر قراءة ملف النسخة الاحتياطية'
+            : 'Could not read backup file',
+          'error'
+        );
       }
     },
-    [showToast]
+    [showToast, lang]
   );
 
   const handleExportExcel = useCallback(() => {
     exportExcelBackup(products, sales, settings);
-    showToast('تم تصدير ملف Excel بنجاح', 'success');
-  }, [products, sales, settings, showToast]);
+    showToast(
+      lang === 'ar' ? 'تم تصدير ملف Excel بنجاح' : 'Excel file exported',
+      'success'
+    );
+  }, [products, sales, settings, showToast, lang]);
 
   const handleImportExcel = useCallback(
     async (file: File) => {
@@ -646,12 +821,24 @@ export default function App() {
         const incoming = await parseExcelProducts(file);
         const merged = await mergeImportedProducts(incoming);
         setProducts(merged);
-        showToast(`تم استيراد ودمج ${incoming.length} منتج من ملف Excel`, 'success');
+        showToast(
+          lang === 'ar'
+            ? `تم استيراد ودمج ${incoming.length} منتج من ملف Excel`
+            : `Imported and merged ${incoming.length} products from Excel`,
+          'success'
+        );
       } catch (err) {
-        showToast(err instanceof Error ? err.message : 'تعذر استيراد ملف Excel', 'error');
+        showToast(
+          err instanceof Error
+            ? err.message
+            : lang === 'ar'
+            ? 'تعذر استيراد ملف Excel'
+            : 'Could not import Excel file',
+          'error'
+        );
       }
     },
-    [showToast]
+    [showToast, lang]
   );
 
   const handleResetAllData = useCallback(async () => {
@@ -661,8 +848,11 @@ export default function App() {
     setPendingScans([]);
     setCart([]);
     setSettings(DEFAULT_SETTINGS);
-    showToast('تم مسح جميع البيانات المحلية وإعادة التهيئة', 'info');
-  }, [showToast]);
+    showToast(
+      lang === 'ar' ? 'تم مسح جميع البيانات المحلية وإعادة التهيئة' : 'All local data cleared and reset',
+      'info'
+    );
+  }, [showToast, lang]);
 
   const lowStockCount = useMemo(
     () => products.filter((p) => p.stock < settings.lowStockThreshold).length,
@@ -679,13 +869,19 @@ export default function App() {
       const next: Product = {
         ...product,
         barcode: newBarcode,
+        barcodeStatus: 'generated',
         updatedAt: Date.now(),
       };
       await saveProduct(next);
       setProducts((prev) => prev.map((p) => (p.id === next.id ? next : p)));
-      showToast(`تم توليد باركود جديد (${newBarcode}) للمنتج «${product.name}»`, 'success');
+      showToast(
+        lang === 'ar'
+          ? `تم توليد باركود جديد (${newBarcode}) للمنتج «${product.name}»`
+          : `Generated barcode (${newBarcode}) for "${product.name}"`,
+        'success'
+      );
     },
-    [showToast]
+    [showToast, lang]
   );
 
   const handleUpdateLabelSettings = useCallback(
@@ -700,10 +896,10 @@ export default function App() {
       <div className="min-h-screen flex items-center justify-center bg-[#F6F7F9] dark:bg-[#0B1117]">
         <div className="text-center space-y-2">
           <div className="font-display text-xl font-bold text-slate-900 dark:text-slate-100">
-            رصيد POS
+            {t.brand}
           </div>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            جاري تحميل قاعدة البيانات المحلية...
+            {lang === 'ar' ? 'جاري تحميل قاعدة البيانات المحلية...' : 'Loading local database...'}
           </p>
         </div>
       </div>
@@ -715,9 +911,12 @@ export default function App() {
       <MobileScannerView
         initialRoomId={roomId}
         theme={settings.theme}
+        language={lang}
+        exchangeRate={settings.exchangeRate}
         onToggleTheme={() =>
           updateSettings({ ...settings, theme: settings.theme === 'dark' ? 'light' : 'dark' })
         }
+        onToggleLanguage={toggleLanguage}
         onExitToDesktop={() => {
           setIsMobileMode(false);
           try {
@@ -738,7 +937,12 @@ export default function App() {
         settings={settings}
         onUpdateExchangeRate={(rate) => {
           updateSettings({ ...settings, exchangeRate: rate });
-          showToast(`تم تحديث سعر الصرف إلى 1$ = ${rate.toLocaleString('en-US')} ل.ل`, 'success');
+          showToast(
+            lang === 'ar'
+              ? `تم تحديث سعر الصرف إلى 1$ = ${rate.toLocaleString('en-US')} ل.ل`
+              : `Exchange rate updated to 1$ = ${rate.toLocaleString('en-US')} LBP`,
+            'success'
+          );
         }}
         onToggleTheme={() =>
           updateSettings({ ...settings, theme: settings.theme === 'dark' ? 'light' : 'dark' })
@@ -746,6 +950,7 @@ export default function App() {
         onToggleSound={() =>
           updateSettings({ ...settings, soundEnabled: !settings.soundEnabled })
         }
+        onToggleLanguage={toggleLanguage}
         onQuickBackupJson={handleExportJson}
         onOpenPairMobile={() => setPairModalOpen(true)}
         mobileConnectedCount={syncPresence.mobileCount}
@@ -830,7 +1035,10 @@ export default function App() {
             isOnline={isOnline}
             onSaveSettings={(next) => {
               updateSettings(next);
-              showToast('تم حفظ الإعدادات بنجاح', 'success');
+              showToast(
+                lang === 'ar' ? 'تم حفظ الإعدادات بنجاح' : 'Settings saved',
+                'success'
+              );
             }}
             onExportJson={handleExportJson}
             onImportJson={(file) => void handleImportJson(file)}
@@ -881,10 +1089,18 @@ export default function App() {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
           <div className="w-full max-w-sm rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121A24] p-5 shadow-xl space-y-4">
             <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
-              تأكيد حذف المنتج
+              {lang === 'ar' ? 'تأكيد حذف المنتج' : 'Confirm Product Deletion'}
             </h3>
             <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-              هل تريد حذف <strong>«{deleteTarget.name}»</strong> نهائياً من المخزون؟ لا يمكن التراجع عن هذا الإجراء.
+              {lang === 'ar' ? (
+                <>
+                  هل تريد حذف <strong>«{deleteTarget.name}»</strong> نهائياً من المخزون؟ لا يمكن التراجع عن هذا الإجراء.
+                </>
+              ) : (
+                <>
+                  Delete <strong>"{deleteTarget.name}"</strong> permanently from inventory? This cannot be undone.
+                </>
+              )}
             </p>
             <div className="flex items-center justify-end gap-2">
               <button
@@ -892,24 +1108,24 @@ export default function App() {
                 onClick={() => setDeleteTarget(null)}
                 className="rounded-lg border border-slate-200 dark:border-slate-700 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
               >
-                إلغاء
+                {t.cancel}
               </button>
               <button
                 type="button"
                 onClick={() => void handleConfirmDeleteProduct()}
                 className="rounded-lg bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 cursor-pointer"
               >
-                حذف المنتج
+                {t.delete}
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* QR Pairing Modal for Real-Time Mobile Scanner */}
       <PairMobileModal
         isOpen={pairModalOpen}
         roomId={roomId}
+        language={lang}
         presence={syncPresence}
         syncConnected={syncConnected}
         receivedCount={mobileReceivedCount}
@@ -922,7 +1138,10 @@ export default function App() {
           } catch {
             // Ignore
           }
-          showToast(`تم إنشاء رمز ربط جديد: ${fresh}`, 'info');
+          showToast(
+            lang === 'ar' ? `تم إنشاء رمز ربط جديد: ${fresh}` : `New pairing code: ${fresh}`,
+            'info'
+          );
         }}
         onOpenMobilePreview={() => {
           setPairModalOpen(false);
@@ -934,7 +1153,7 @@ export default function App() {
       {!isOnline && (
         <div className="fixed bottom-4 left-4 z-40 flex items-center gap-2 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-medium text-white shadow-lg sm:hidden">
           <WifiOff className="h-3.5 w-3.5" />
-          <span>وضع عدم الاتصال — البيانات محفوظة محلياً</span>
+          <span>{lang === 'ar' ? 'وضع عدم الاتصال — البيانات محفوظة محلياً' : 'Offline mode — data saved locally'}</span>
         </div>
       )}
 
@@ -967,7 +1186,7 @@ export default function App() {
             type="button"
             onClick={() => setToast(null)}
             className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
-            aria-label="إغلاق التنبيه"
+            aria-label={t.close}
           >
             <X className="h-3.5 w-3.5" />
           </button>

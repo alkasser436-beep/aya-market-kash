@@ -1,4 +1,4 @@
-import type { Currency } from '../types';
+import type { Currency, Language } from '../types';
 
 export function toUsd(amount: number, currency: Currency, exchangeRate: number): number {
   if (!Number.isFinite(amount) || amount === 0) return 0;
@@ -28,10 +28,15 @@ export function formatUsd(amount: number): string {
   })}`;
 }
 
-export function formatLbp(amount: number, roundingStep: number = 0): string {
+export function formatLbp(
+  amount: number,
+  roundingStep: number = 0,
+  lang: Language = 'ar'
+): string {
   const safe = Number.isFinite(amount) ? amount : 0;
   const finalVal = roundingStep > 1 ? roundLbp(safe, roundingStep) : Math.round(safe);
-  return `${finalVal.toLocaleString('en-US')} ل.ل`;
+  const unit = lang === 'en' ? 'LBP' : 'ل.ل';
+  return `${finalVal.toLocaleString('en-US')} ${unit}`;
 }
 
 export function formatRate(rate: number): string {
@@ -51,9 +56,9 @@ export function getDualPrices(
   return { usd, lbp };
 }
 
-export function formatDateTime(ts: number): string {
+export function formatDateTime(ts: number, lang: Language = 'ar'): string {
   try {
-    return new Date(ts).toLocaleString('ar-LB', {
+    return new Date(ts).toLocaleString(lang === 'en' ? 'en-GB' : 'ar-LB', {
       year: 'numeric',
       month: '2-digit',
       day: '2-digit',
@@ -65,9 +70,9 @@ export function formatDateTime(ts: number): string {
   }
 }
 
-export function formatDateShort(ts: number): string {
+export function formatDateShort(ts: number, lang: Language = 'ar'): string {
   try {
-    return new Date(ts).toLocaleDateString('ar-LB', {
+    return new Date(ts).toLocaleDateString(lang === 'en' ? 'en-GB' : 'ar-LB', {
       month: '2-digit',
       day: '2-digit',
     });

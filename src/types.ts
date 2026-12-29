@@ -1,3 +1,4 @@
+export type Language = 'ar' | 'en';
 export type Currency = 'USD' | 'LBP';
 export type PaperSize = '80mm' | '58mm' | 'A4' | 'A5';
 export type ThemeMode = 'light' | 'dark';
@@ -5,6 +6,22 @@ export type AppView = 'pos' | 'inventory' | 'labels' | 'reports' | 'settings';
 export type BarcodeFormat = 'EAN13' | 'CODE128';
 export type LabelAlign = 'center' | 'right' | 'left';
 export type LabelPrintMode = 'thermal' | 'a4-grid';
+export type BarcodeStatus = 'verified' | 'pending_barcode' | 'generated';
+
+export interface PriceHistoryEntry {
+  at: number;
+  exchangeRate: number;
+  oldCostPrice: number;
+  oldCostCurrency: Currency;
+  newCostPrice: number;
+  newCostCurrency: Currency;
+  oldSalePrice: number;
+  oldSaleCurrency: Currency;
+  newSalePrice: number;
+  newSaleCurrency: Currency;
+  addedStock?: number;
+  source: 'mobile' | 'desktop';
+}
 
 export interface LabelSettings {
   widthCm: number;
@@ -60,17 +77,34 @@ export type ProductCategory = string;
 export interface Product {
   id: string;
   barcode: string;
+  barcodeStatus?: BarcodeStatus;
   name: string;
   flavor: string;
   size: string;
+  details?: string;
   category: ProductCategory;
   stock: number;
   costPrice: number;
   costCurrency: Currency;
   salePrice: number;
   saleCurrency: Currency;
+  priceHistory?: PriceHistoryEntry[];
   createdAt: number;
   updatedAt: number;
+}
+
+export interface CatalogProductSummary {
+  id: string;
+  barcode: string;
+  name: string;
+  flavor: string;
+  size: string;
+  category: string;
+  stock: number;
+  costPrice: number;
+  costCurrency: Currency;
+  salePrice: number;
+  saleCurrency: Currency;
 }
 
 export interface CartItem {
@@ -120,6 +154,7 @@ export interface SaleRecord {
 }
 
 export interface AppSettings {
+  language: Language;
   exchangeRate: number;
   storeName: string;
   storePhone: string;
@@ -129,7 +164,7 @@ export interface AppSettings {
   soundEnabled: boolean;
   theme: ThemeMode;
   autoPrintOnSale: boolean;
-  lbpRounding: number; // e.g., 1000 or 500 or 0
+  lbpRounding: number;
   lowStockThreshold: number;
   labelSettings: LabelSettings;
 }
@@ -148,21 +183,26 @@ export interface VisionProductResult {
   size: string;
   barcode: string;
   category: string;
+  details?: string;
   notes?: string;
 }
 
 export interface SyncProductPayload {
   clientEventId: string;
   barcode: string;
+  barcodeStatus?: BarcodeStatus;
   name: string;
   flavor: string;
   size: string;
+  details?: string;
   category: string;
   stock: number;
   costPrice: number;
   costCurrency: Currency;
   salePrice: number;
   saleCurrency: Currency;
+  matchedProductId?: string;
+  keepPricing?: boolean;
   receivedAt: number;
 }
 
@@ -182,6 +222,7 @@ export interface BackupPayload {
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
+  language: 'ar',
   exchangeRate: 89500,
   storeName: 'سوبر ماركت الرصيد',
   storePhone: '70 123 456',

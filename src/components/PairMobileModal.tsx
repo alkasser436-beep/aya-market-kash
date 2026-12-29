@@ -7,11 +7,13 @@ import {
   Smartphone,
   X,
 } from 'lucide-react';
-import type { SyncPresence } from '../types';
+import type { Language, SyncPresence } from '../types';
+import { STRINGS } from '../i18n/translations';
 
 interface PairMobileModalProps {
   isOpen: boolean;
   roomId: string;
+  language: Language;
   presence: SyncPresence;
   syncConnected: boolean;
   receivedCount: number;
@@ -23,6 +25,7 @@ interface PairMobileModalProps {
 export const PairMobileModal: React.FC<PairMobileModalProps> = ({
   isOpen,
   roomId,
+  language,
   presence,
   syncConnected,
   receivedCount,
@@ -30,6 +33,7 @@ export const PairMobileModal: React.FC<PairMobileModalProps> = ({
   onRegenerateRoom,
   onOpenMobilePreview,
 }) => {
+  const t = STRINGS[language];
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [copied, setCopied] = useState(false);
 
@@ -70,26 +74,25 @@ export const PairMobileModal: React.FC<PairMobileModalProps> = ({
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1800);
     } catch {
-      // Fallback ignored
+      // Ignore clipboard failure
     }
   };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[1px]">
       <div className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121A24] shadow-2xl overflow-hidden">
-        {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 px-5 py-3.5">
           <div className="flex items-center gap-2">
             <Smartphone className="h-4 w-4 text-teal-700 dark:text-teal-400" />
             <h2 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
-              ربط كاميرا الموبايل (QR)
+              {language === 'ar' ? 'ربط كاميرا الموبايل (QR)' : 'Pair Mobile Camera (QR)'}
             </h2>
           </div>
           <button
             type="button"
             onClick={onClose}
             className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-            aria-label="إغلاق"
+            aria-label={t.close}
           >
             <X className="h-4 w-4" />
           </button>
@@ -97,27 +100,32 @@ export const PairMobileModal: React.FC<PairMobileModalProps> = ({
 
         <div className="p-5 space-y-5">
           <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed text-center">
-            امسح رمز QR بكاميرا هاتفك لفتح <strong>واجهة الموبايل المخصصة للتصوير</strong> وإرسال المواد فوراً إلى شاشة الكمبيوتر.
+            {language === 'ar' ? (
+              <>
+                امسح رمز QR بكاميرا هاتفك لفتح <strong>واجهة الموبايل المخصصة للتصوير</strong> وإرسال المواد فوراً إلى شاشة الكمبيوتر.
+              </>
+            ) : (
+              <>
+                Scan this QR code on your phone to open the <strong>mobile scanner</strong> and send products straight to this computer in real time.
+              </>
+            )}
           </p>
 
-          {/* QR Code Stage */}
           <div className="flex flex-col items-center gap-3">
             <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white p-3">
               {qrDataUrl ? (
-                <img
-                  src={qrDataUrl}
-                  alt="رمز QR لربط الموبايل"
-                  className="h-52 w-52 block"
-                />
+                <img src={qrDataUrl} alt="QR Code" className="h-52 w-52 block" />
               ) : (
                 <div className="h-52 w-52 flex items-center justify-center text-xs text-slate-400">
-                  جاري توليد الرمز...
+                  {language === 'ar' ? 'جاري توليد الرمز...' : 'Generating QR...'}
                 </div>
               )}
             </div>
 
             <div className="flex items-center gap-3 text-xs">
-              <span className="text-slate-500 dark:text-slate-400">رمز الربط:</span>
+              <span className="text-slate-500 dark:text-slate-400">
+                {language === 'ar' ? 'رمز الربط:' : 'Pairing code:'}
+              </span>
               <span
                 className="font-mono text-base font-bold tracking-widest text-slate-900 dark:text-slate-100 tabular-nums"
                 dir="ltr"
@@ -128,17 +136,17 @@ export const PairMobileModal: React.FC<PairMobileModalProps> = ({
                 type="button"
                 onClick={onRegenerateRoom}
                 className="rounded p-1 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                title="إنشاء رمز ربط جديد"
-                aria-label="تجديد الرمز"
+                title={language === 'ar' ? 'إنشاء رمز جديد' : 'Generate new code'}
               >
                 <RefreshCw className="h-3.5 w-3.5" />
               </button>
             </div>
           </div>
 
-          {/* Live Connection State (text-based, no pulsing dots) */}
           <div className="flex items-center justify-between rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 px-3.5 py-2.5 text-xs">
-            <span className="text-slate-600 dark:text-slate-400">حالة الاتصال المباشر</span>
+            <span className="text-slate-600 dark:text-slate-400">
+              {language === 'ar' ? 'حالة الاتصال المباشر' : 'Live sync status'}
+            </span>
             <span
               className={`font-semibold ${
                 presence.mobileCount > 0
@@ -149,20 +157,27 @@ export const PairMobileModal: React.FC<PairMobileModalProps> = ({
               }`}
             >
               {presence.mobileCount > 0
-                ? `متصل (${presence.mobileCount} موبايل)`
+                ? language === 'ar'
+                  ? `متصل (${presence.mobileCount} موبايل)`
+                  : `Connected (${presence.mobileCount} phone)`
                 : syncConnected
-                ? 'جاهز — في انتظار مسح الرمز'
-                : 'جاري إعادة الاتصال...'}
+                ? language === 'ar'
+                  ? 'جاهز — في انتظار مسح الرمز'
+                  : 'Ready — waiting for scan'
+                : language === 'ar'
+                ? 'جاري إعادة الاتصال...'
+                : 'Reconnecting...'}
             </span>
           </div>
 
           {receivedCount > 0 && (
             <p className="text-center text-xs text-teal-700 dark:text-teal-400 font-medium tabular-nums">
-              تم استقبال {receivedCount} مادة من الموبايل في هذه الجلسة
+              {language === 'ar'
+                ? `تم استقبال ${receivedCount} مادة من الموبايل في هذه الجلسة`
+                : `Received ${receivedCount} item(s) from mobile this session`}
             </p>
           )}
 
-          {/* Direct Link Copy & Preview */}
           <div className="space-y-2">
             <div className="flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2">
               <span
@@ -177,7 +192,9 @@ export const PairMobileModal: React.FC<PairMobileModalProps> = ({
                 className="flex items-center gap-1 rounded-md bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-2 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer shrink-0"
               >
                 {copied ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
-                <span>{copied ? 'تم النسخ' : 'نسخ'}</span>
+                <span>
+                  {copied ? (language === 'ar' ? 'تم النسخ' : 'Copied') : language === 'ar' ? 'نسخ' : 'Copy'}
+                </span>
               </button>
             </div>
 
@@ -186,7 +203,9 @@ export const PairMobileModal: React.FC<PairMobileModalProps> = ({
               onClick={onOpenMobilePreview}
               className="w-full rounded-lg bg-teal-700 py-2.5 text-sm font-semibold text-white hover:bg-teal-800 transition-colors cursor-pointer"
             >
-              فتح واجهة الموبايل للتجربة الآن
+              {language === 'ar'
+                ? 'فتح واجهة الموبايل للتجربة الآن'
+                : 'Open Mobile Scanner Preview'}
             </button>
           </div>
         </div>

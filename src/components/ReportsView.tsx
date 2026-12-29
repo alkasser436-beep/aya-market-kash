@@ -10,6 +10,7 @@ import {
 } from 'recharts';
 import { FileSpreadsheet, Printer } from 'lucide-react';
 import type { AppSettings, SaleRecord } from '../types';
+import { STRINGS } from '../i18n/translations';
 import { formatDateShort, formatDateTime, formatLbp, formatUsd } from '../utils/currency';
 
 interface ReportsViewProps {
@@ -33,6 +34,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   onReprintSale,
   onExportExcel,
 }) => {
+  const lang = settings.language || 'ar';
+  const t = STRINGS[lang];
   const [range, setRange] = useState<RangeKey>('today');
 
   const filteredSales = useMemo(() => {
@@ -93,7 +96,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       d.setHours(0, 0, 0, 0);
       const key = `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
       const existing = map.get(key) || {
-        label: formatDateShort(d.getTime()),
+        label: formatDateShort(d.getTime(), lang),
         salesUsd: 0,
         profitUsd: 0,
         ts: d.getTime(),
@@ -109,7 +112,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         salesUsd: Number(row.salesUsd.toFixed(2)),
         profitUsd: Number(row.profitUsd.toFixed(2)),
       }));
-  }, [filteredSales]);
+  }, [filteredSales, lang]);
 
   const isDark = settings.theme === 'dark';
   const gridColor = isDark ? '#1E293B' : '#E2E8F0';
@@ -117,14 +120,13 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
   return (
     <div className="max-w-[1440px] mx-auto px-4 lg:px-6 py-6 space-y-6">
-      {/* Header */}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="font-display text-xl font-bold text-slate-900 dark:text-slate-100">
-            التقارير والمبيعات اليومية
+            {t.reportsTitle}
           </h1>
           <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-            ملخص الإيرادات، الأرباح، وأكثر المنتجات مبيعاً مع إمكانية إعادة طباعة الفواتير.
+            {t.reportsSubtitle}
           </p>
         </div>
 
@@ -132,10 +134,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           <div className="flex items-center gap-1 rounded-lg bg-slate-200/70 dark:bg-slate-800 p-1">
             {(
               [
-                { id: 'today', label: 'اليوم' },
-                { id: '7d', label: 'آخر 7 أيام' },
-                { id: '30d', label: 'آخر 30 يوماً' },
-                { id: 'all', label: 'الكل' },
+                { id: 'today', label: t.today },
+                { id: '7d', label: t.last7d },
+                { id: '30d', label: t.last30d },
+                { id: 'all', label: t.all },
               ] as Array<{ id: RangeKey; label: string }>
             ).map((tab) => (
               <button
@@ -159,50 +161,49 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             className="flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121A24] px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
           >
             <FileSpreadsheet className="h-4 w-4 text-emerald-700 dark:text-emerald-400" />
-            <span>تصدير التقرير Excel</span>
+            <span>{t.exportReportExcel}</span>
           </button>
         </div>
       </div>
 
-      {/* KPI Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121A24] divide-y lg:divide-y-0 lg:divide-x lg:divide-x-reverse divide-slate-200 dark:divide-slate-800">
+      <div className="grid grid-cols-2 lg:grid-cols-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121A24] divide-y lg:divide-y-0 lg:divide-x rtl:lg:divide-x-reverse divide-slate-200 dark:divide-slate-800">
         <div className="p-4">
-          <div className="text-xs text-slate-500 dark:text-slate-400">إجمالي المبيعات</div>
+          <div className="text-xs text-slate-500 dark:text-slate-400">{t.totalSales}</div>
           <div className="mt-1 font-mono text-2xl font-bold text-slate-900 dark:text-slate-100 tabular-nums" dir="ltr">
             {formatUsd(metrics.totalUsd)}
           </div>
           <div className="font-mono text-[11px] text-teal-700 dark:text-teal-400 tabular-nums">
-            {formatLbp(metrics.totalLbp, settings.lbpRounding)}
+            {formatLbp(metrics.totalLbp, settings.lbpRounding, lang)}
           </div>
         </div>
 
         <div className="p-4">
-          <div className="text-xs text-slate-500 dark:text-slate-400">صافي الأرباح التقديرية</div>
+          <div className="text-xs text-slate-500 dark:text-slate-400">{t.netProfit}</div>
           <div className="mt-1 font-mono text-2xl font-bold text-emerald-700 dark:text-emerald-400 tabular-nums" dir="ltr">
             {formatUsd(metrics.profitUsd)}
           </div>
           <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-            {formatLbp(metrics.profitLbp, settings.lbpRounding)}
+            {formatLbp(metrics.profitLbp, settings.lbpRounding, lang)}
           </div>
         </div>
 
         <div className="p-4">
-          <div className="text-xs text-slate-500 dark:text-slate-400">عدد الفواتير</div>
+          <div className="text-xs text-slate-500 dark:text-slate-400">{t.invoiceCount}</div>
           <div className="mt-1 font-mono text-2xl font-bold text-slate-900 dark:text-slate-100 tabular-nums">
             {metrics.invoiceCount}
           </div>
           <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-            القطع المباعة: {metrics.itemsSold}
+            {t.soldUnits} {metrics.itemsSold}
           </div>
         </div>
 
         <div className="p-4">
-          <div className="text-xs text-slate-500 dark:text-slate-400">متوسط قيمة الفاتورة</div>
+          <div className="text-xs text-slate-500 dark:text-slate-400">{t.avgInvoice}</div>
           <div className="mt-1 font-mono text-2xl font-bold text-slate-900 dark:text-slate-100 tabular-nums" dir="ltr">
             {formatUsd(metrics.avgInvoiceUsd)}
           </div>
           <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-            {formatLbp(metrics.avgInvoiceUsd * settings.exchangeRate, settings.lbpRounding)}
+            {formatLbp(metrics.avgInvoiceUsd * settings.exchangeRate, settings.lbpRounding, lang)}
           </div>
         </div>
       </div>
@@ -212,12 +213,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         {/* Top Products Chart */}
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121A24] p-5">
           <h2 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100 mb-4">
-            أكثر المنتجات مبيعاً (حسب الكمية)
+            {t.topProductsTitle}
           </h2>
 
           {topProducts.length === 0 ? (
             <div className="flex h-64 items-center justify-center text-sm text-slate-500 dark:text-slate-400">
-              لا توجد مبيعات في هذه الفترة لعرض الرسم البياني.
+              {t.noSalesPeriod}
             </div>
           ) : (
             <div className="h-64 w-full" dir="ltr">
@@ -232,7 +233,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     tick={{ fill: axisColor, fontSize: 11 }}
                   />
                   <Tooltip
-                    formatter={(value) => [`${value} قطعة`, 'الكمية المباعة']}
+                    formatter={(value) => [
+                      `${value} ${t.pieces}`,
+                      lang === 'ar' ? 'الكمية المباعة' : 'Units Sold',
+                    ]}
                     contentStyle={{
                       backgroundColor: isDark ? '#0F172A' : '#FFFFFF',
                       borderColor: gridColor,
@@ -248,15 +252,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           )}
         </div>
 
-        {/* Sales vs Profit Chart */}
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121A24] p-5">
           <h2 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100 mb-4">
-            ملخص المبيعات والأرباح (بالدولار)
+            {t.dailySummaryTitle}
           </h2>
 
           {dailySeries.length === 0 ? (
             <div className="flex h-64 items-center justify-center text-sm text-slate-500 dark:text-slate-400">
-              أتمم أول فاتورة من شاشة نقطة البيع لبدء تتبع الأرباح اليومية.
+              {t.noSalesPeriod}
             </div>
           ) : (
             <div className="h-64 w-full" dir="ltr">
@@ -268,7 +271,13 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   <Tooltip
                     formatter={(value, name) => [
                       formatUsd(Number(value)),
-                      name === 'salesUsd' ? 'المبيعات' : 'الربح',
+                      name === 'salesUsd'
+                        ? lang === 'ar'
+                          ? 'المبيعات'
+                          : 'Sales'
+                        : lang === 'ar'
+                        ? 'الربح'
+                        : 'Profit',
                     ]}
                     contentStyle={{
                       backgroundColor: isDark ? '#0F172A' : '#FFFFFF',
@@ -287,32 +296,31 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         </div>
       </div>
 
-      {/* Invoices History Table */}
       <div className="overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121A24]">
         <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200 dark:border-slate-800">
           <h2 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
-            سجل الفواتير ({filteredSales.length})
+            {t.invoiceHistory} ({filteredSales.length})
           </h2>
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full text-right border-collapse">
+          <table className="w-full text-start border-collapse">
             <thead>
               <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/60 text-xs font-semibold text-slate-600 dark:text-slate-400">
-                <th className="py-3 px-4">رقم الفاتورة</th>
-                <th className="py-3 px-4">التاريخ والوقت</th>
-                <th className="py-3 px-4 text-center">القطع</th>
-                <th className="py-3 px-4">الإجمالي ($)</th>
-                <th className="py-3 px-4">الإجمالي (ل.ل)</th>
-                <th className="py-3 px-4">الربح ($)</th>
-                <th className="py-3 px-4 text-left">إعادة طباعة</th>
+                <th className="py-3 px-4 text-start">{lang === 'ar' ? 'رقم الفاتورة' : 'Invoice #'}</th>
+                <th className="py-3 px-4 text-start">{lang === 'ar' ? 'التاريخ والوقت' : 'Date & Time'}</th>
+                <th className="py-3 px-4 text-center">{lang === 'ar' ? 'القطع' : 'Items'}</th>
+                <th className="py-3 px-4 text-start">{lang === 'ar' ? 'الإجمالي ($)' : 'Total ($)'}</th>
+                <th className="py-3 px-4 text-start">{lang === 'ar' ? 'الإجمالي (ل.ل)' : 'Total (LBP)'}</th>
+                <th className="py-3 px-4 text-start">{lang === 'ar' ? 'الربح ($)' : 'Profit ($)'}</th>
+                <th className="py-3 px-4 text-end">{t.reprint}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-sm">
               {filteredSales.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="py-12 text-center text-sm text-slate-500 dark:text-slate-400">
-                    لا توجد فواتير مسجلة خلال هذه الفترة.
+                    {t.noSalesPeriod}
                   </td>
                 </tr>
               ) : (
@@ -325,7 +333,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                       {sale.invoiceNumber}
                     </td>
                     <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-400 tabular-nums">
-                      {formatDateTime(sale.createdAt)}
+                      {formatDateTime(sale.createdAt, lang)}
                     </td>
                     <td className="py-3 px-4 text-center font-mono text-xs tabular-nums">
                       {sale.itemCount}
@@ -334,19 +342,19 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                       {formatUsd(sale.totalUsd)}
                     </td>
                     <td className="py-3 px-4 font-mono text-xs text-teal-700 dark:text-teal-400 tabular-nums">
-                      {formatLbp(sale.totalLbp, settings.lbpRounding)}
+                      {formatLbp(sale.totalLbp, settings.lbpRounding, lang)}
                     </td>
                     <td className="py-3 px-4 font-mono text-xs font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums" dir="ltr">
                       {formatUsd(sale.profitUsd)}
                     </td>
-                    <td className="py-3 px-4 text-left">
+                    <td className="py-3 px-4 text-end">
                       <button
                         type="button"
                         onClick={() => onReprintSale(sale)}
                         className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
                       >
                         <Printer className="h-3.5 w-3.5" />
-                        <span>طباعة</span>
+                        <span>{t.reprint}</span>
                       </button>
                     </td>
                   </tr>

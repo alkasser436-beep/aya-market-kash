@@ -1,4 +1,5 @@
 import { DEFAULT_SETTINGS, type AppSettings, type PendingScan, type Product, type SaleRecord } from '../types';
+import { getInitialLanguage } from '../i18n/translations';
 
 const DB_NAME = 'raseed_pos_db';
 const DB_VERSION = 1;
@@ -88,6 +89,7 @@ export async function initializeDbAndLoad(): Promise<{
   const settings: AppSettings = {
     ...DEFAULT_SETTINGS,
     ...(savedSettingsEntry?.value || {}),
+    language: savedSettingsEntry?.value?.language || getInitialLanguage(),
     labelSettings: {
       ...DEFAULT_SETTINGS.labelSettings,
       ...(savedSettingsEntry?.value?.labelSettings || {}),

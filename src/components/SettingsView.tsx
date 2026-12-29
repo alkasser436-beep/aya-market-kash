@@ -7,7 +7,8 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import type { AppSettings, PaperSize, PendingScan } from '../types';
+import type { AppSettings, Language, PaperSize, PendingScan } from '../types';
+import { STRINGS } from '../i18n/translations';
 import { formatDateTime } from '../utils/currency';
 
 interface SettingsViewProps {
@@ -41,6 +42,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onDeletePendingScan,
   onResetAllData,
 }) => {
+  const lang = settings.language || 'ar';
+  const t = STRINGS[lang];
   const [draft, setDraft] = useState<AppSettings>(settings);
   const [savedFlag, setSavedFlag] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
@@ -62,26 +65,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     <div className="max-w-5xl mx-auto px-4 lg:px-6 py-6 space-y-6">
       <div>
         <h1 className="font-display text-xl font-bold text-slate-900 dark:text-slate-100">
-          الإعدادات والنسخ الاحتياطي
+          {t.settingsTitle}
         </h1>
         <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-          تُحفظ جميع بياناتك محلياً على هذا الجهاز ({productCount} منتج · {saleCount} فاتورة).
+          {lang === 'ar'
+            ? `تُحفظ جميع بياناتك محلياً على هذا الجهاز (${productCount} منتج · ${saleCount} فاتورة).`
+            : `All data is stored locally on this device (${productCount} products · ${saleCount} invoices).`}
         </p>
       </div>
 
-      {/* Store & Receipt Settings Form */}
       <form
         onSubmit={handleSave}
         className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121A24] p-5 space-y-5"
       >
         <h2 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100 border-b border-slate-100 dark:border-slate-800 pb-3">
-          بيانات المتجر والعملة والطباعة
+          {t.storeSection}
         </h2>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
             <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-              اسم المتجر (يظهر على الفاتورة)
+              {t.storeNameLabel}
             </label>
             <input
               type="text"
@@ -93,7 +97,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
           <div>
             <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-              رقم الهاتف
+              {lang === 'ar' ? 'لغة الواجهة والفواتير' : 'Interface & Receipt Language'}
+            </label>
+            <select
+              value={draft.language}
+              onChange={(e) => setDraft({ ...draft, language: e.target.value as Language })}
+              className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 outline-none focus:border-teal-600"
+            >
+              <option value="ar">العربية (RTL)</option>
+              <option value="en">English (LTR)</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+              {t.phoneLabel}
             </label>
             <input
               type="text"
@@ -104,9 +122,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             />
           </div>
 
-          <div className="sm:col-span-2">
+          <div>
             <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-              العنوان
+              {t.addressLabel}
             </label>
             <input
               type="text"
@@ -118,7 +136,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
           <div className="sm:col-span-2">
             <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-              رسالة تذييل الفاتورة
+              {t.footerLabel}
             </label>
             <input
               type="text"
@@ -130,7 +148,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
           <div>
             <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-              سعر الصرف اليومي (1$ = ل.ل)
+              {t.dailyRateInput}
             </label>
             <input
               type="number"
@@ -145,38 +163,38 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
           <div>
             <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-              مقاس ورق الطابعة الحرارية
+              {t.paperSizeLabel}
             </label>
             <select
               value={draft.paperSize}
               onChange={(e) => setDraft({ ...draft, paperSize: e.target.value as PaperSize })}
               className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 outline-none focus:border-teal-600"
             >
-              <option value="80mm">طابعة حرارية 80mm (قياسي)</option>
-              <option value="58mm">طابعة حرارية 58mm (صغير)</option>
-              <option value="A5">ورق عادي A5</option>
-              <option value="A4">ورق عادي A4</option>
+              <option value="80mm">Thermal 80mm</option>
+              <option value="58mm">Thermal 58mm</option>
+              <option value="A5">A5</option>
+              <option value="A4">A4</option>
             </select>
           </div>
 
           <div>
             <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-              تقريب الليرة اللبنانية
+              {t.roundingLabel}
             </label>
             <select
               value={draft.lbpRounding}
               onChange={(e) => setDraft({ ...draft, lbpRounding: Number(e.target.value) })}
               className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 outline-none focus:border-teal-600"
             >
-              <option value={1000}>لأقرب 1,000 ل.ل</option>
-              <option value={500}>لأقرب 500 ل.ل</option>
-              <option value={0}>بدون تقريب</option>
+              <option value={1000}>1,000 LBP</option>
+              <option value={500}>500 LBP</option>
+              <option value={0}>{lang === 'ar' ? 'بدون تقريب' : 'No rounding'}</option>
             </select>
           </div>
 
           <div>
             <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-              حد تنبيه نقص المخزون
+              {t.lowStockInput}
             </label>
             <input
               type="number"
@@ -198,7 +216,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               onChange={(e) => setDraft({ ...draft, soundEnabled: e.target.checked })}
               className="h-4 w-4 rounded accent-teal-700"
             />
-            <span>تفعيل صوت مسح الباركود والتنبيهات</span>
+            <span>{t.soundToggleLabel}</span>
           </label>
 
           <label className="flex items-center gap-2 text-sm text-slate-700 dark:text-slate-300 cursor-pointer">
@@ -208,36 +226,35 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               onChange={(e) => setDraft({ ...draft, autoPrintOnSale: e.target.checked })}
               className="h-4 w-4 rounded accent-teal-700"
             />
-            <span>فتح أمر الطباعة تلقائياً عند إتمام البيع</span>
+            <span>{t.autoPrintLabel}</span>
           </label>
         </div>
 
         <div className="flex items-center justify-end gap-3 border-t border-slate-100 dark:border-slate-800 pt-4">
           {savedFlag && (
             <span className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
-              تم حفظ الإعدادات بنجاح
+              {t.savedOk}
             </span>
           )}
           <button
             type="submit"
             className="rounded-lg bg-teal-700 px-5 py-2 text-sm font-semibold text-white hover:bg-teal-800 transition-colors cursor-pointer"
           >
-            حفظ الإعدادات
+            {t.saveSettings}
           </button>
         </div>
       </form>
 
-      {/* Backup & Restore Card */}
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121A24] p-5 space-y-4">
         <div className="flex items-center gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
           <DatabaseBackup className="h-4 w-4 text-teal-700 dark:text-teal-400" />
           <h2 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
-            النسخ الاحتياطي ونقل البيانات (JSON / Excel)
+            {t.backupTitle}
           </h2>
         </div>
 
         <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-          احتفظ بنسخة احتياطية دورية على جهاز الكمبيوتر أو فلاشة USB لضمان أمان جميع المنتجات والفواتير وسعر الصرف.
+          {t.backupDesc}
         </p>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -247,7 +264,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             className="flex items-center justify-center gap-2 rounded-lg bg-slate-900 dark:bg-slate-100 px-4 py-2.5 text-sm font-medium text-white dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-white transition-colors cursor-pointer"
           >
             <Download className="h-4 w-4" />
-            <span>تصدير نسخة كاملة (JSON)</span>
+            <span>{t.exportJson}</span>
           </button>
 
           <button
@@ -256,7 +273,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             className="flex items-center justify-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2.5 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
           >
             <Upload className="h-4 w-4" />
-            <span>استعادة نسخة (JSON)</span>
+            <span>{t.restoreJson}</span>
           </button>
 
           <button
@@ -265,7 +282,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             className="flex items-center justify-center gap-2 rounded-lg border border-emerald-700/30 bg-emerald-600/10 px-4 py-2.5 text-sm font-medium text-emerald-800 dark:text-emerald-300 hover:bg-emerald-600/20 transition-colors cursor-pointer"
           >
             <FileSpreadsheet className="h-4 w-4" />
-            <span>تصدير المخزون والفواتير (Excel)</span>
+            <span>{t.exportExcelFull}</span>
           </button>
 
           <button
@@ -274,7 +291,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             className="flex items-center justify-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2.5 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
           >
             <Upload className="h-4 w-4" />
-            <span>استيراد منتجات من Excel</span>
+            <span>{t.importExcel}</span>
           </button>
         </div>
 
@@ -308,14 +325,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <div className="flex items-center gap-2">
             <ScanLine className="h-4 w-4 text-teal-700 dark:text-teal-400" />
             <h2 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
-              صور بانتظار التحليل عند عودة الإنترنت ({pendingScans.length})
+              {t.pendingQueueTitle} ({pendingScans.length})
             </h2>
           </div>
         </div>
 
         {pendingScans.length === 0 ? (
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            لا توجد صور محفوظة بالانتظار. عند التقاط صورة منتج بدون اتصال، يمكنك حفظها هنا لتحليلها لاحقاً.
+            {t.pendingQueueEmpty}
           </p>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -326,15 +343,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               >
                 <img
                   src={scan.imageBase64}
-                  alt={scan.note || 'صورة منتج معلقة'}
+                  alt={scan.note || 'Pending scan'}
                   className="h-16 w-16 rounded-md object-cover shrink-0 border border-slate-200 dark:border-slate-700"
                 />
                 <div className="min-w-0 flex-1 space-y-1.5">
                   <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
-                    {scan.note || 'منتج غير محلل'}
+                    {scan.note || (lang === 'ar' ? 'منتج غير محلل' : 'Unscanned item')}
                   </div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                    {formatDateTime(scan.createdAt)}
+                    {formatDateTime(scan.createdAt, lang)}
                   </div>
                   <div className="flex items-center gap-1.5">
                     <button
@@ -343,13 +360,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       onClick={() => onAnalyzePendingScan(scan)}
                       className="rounded bg-teal-700 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-teal-800 disabled:opacity-40 cursor-pointer"
                     >
-                      تحليل وإضافة
+                      {t.analyzeAndAdd}
                     </button>
                     <button
                       type="button"
                       onClick={() => onDeletePendingScan(scan.id)}
                       className="rounded p-1 text-slate-400 hover:text-red-600 cursor-pointer"
-                      aria-label="حذف الصورة"
+                      aria-label={t.delete}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -361,14 +378,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         )}
       </div>
 
-      {/* Danger Zone */}
       <div className="rounded-xl border border-red-200 dark:border-red-900/50 bg-white dark:bg-[#121A24] p-5 flex flex-wrap items-center justify-between gap-4">
         <div>
           <h3 className="text-sm font-semibold text-red-700 dark:text-red-400">
-            تصفير قاعدة البيانات المحلية
+            {t.dangerTitle}
           </h3>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            يحذف جميع المنتجات والفواتير من هذا الجهاز. تأكد من تصدير نسخة احتياطية أولاً.
+            {t.dangerDesc}
           </p>
         </div>
 
@@ -378,7 +394,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             onClick={() => setConfirmReset(true)}
             className="rounded-lg border border-red-300 dark:border-red-800 px-4 py-2 text-xs font-semibold text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
           >
-            مسح جميع البيانات
+            {t.clearAllBtn}
           </button>
         ) : (
           <div className="flex items-center gap-2">
@@ -390,14 +406,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               }}
               className="rounded-lg bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 cursor-pointer"
             >
-              تأكيد المسح النهائي
+              {t.confirmClearBtn}
             </button>
             <button
               type="button"
               onClick={() => setConfirmReset(false)}
               className="rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer"
             >
-              إلغاء
+              {t.cancel}
             </button>
           </div>
         )}
