@@ -1639,7 +1639,65 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
             </div>
           )}
         </form>
-      </main>
+      </main>const autoSubmitProduct = useCallback(
+  async (payload: {
+    barcode: string;
+    barcodeStatus: BarcodeStatus;
+    name: string;
+    flavor?: string;
+    size?: string;
+    details?: string;
+    category: string;
+    matchedProduct?: CatalogProductSummary | null;
+  }) => {
+    const cleanName = (payload.matchedProduct?.name || payload.name || '').trim();
+    if (!cleanName) return false;
+
+    const matched = payload.matchedProduct;
+    const entry: OutboxEntry = {
+      clientEventId: `mob_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      room: roomId,
+      product: {
+        barcode: payload.barcode.trim(),
+        barcodeStatus: payload.barcodeStatus,
+        name: cleanName,
+        flavor: (matched?.flavor || payload.flavor || '').trim(),
+        size: (matched?.size || payload.size || '').trim(),
+        details: (payload.details || '').trim() || undefined,
+        category: matched?.category || payload.category || 'أخرى',
+        stock: 1,
+        costPrice: matched ? matched.costPrice : 0,
+        costCurrency: matched ? matched.costCurrency : costCurrency,
+        salePrice: matched ? matched.salePrice : Number(salePrice) || 0,
+        saleCurrency: matched ? matched.saleCurrency : saleCurrency,
+        matchedProductId: matched?.id,
+        keepPricing: Boolean(matched),
+      },
+    };
+
+    try {
+      const res = await fetch(apiUrl('/api/sync/products', serverUrl), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(entry),
+      });
+      if (!res.ok) throw new Error('Sync failed');
+      playScanSuccess(true);
+      setSentBanner(
+        language === 'ar'
+          ? `تمت قراءة وإضافة "${cleanName}" فوراً.`
+          : `"${cleanName}" scanned and added.`
+      );
+      return true;
+    } catch {
+      const next = [...loadOutbox(), entry];
+      saveOutbox(next);
+      return false;
+    }
+  },
+  [roomId, serverUrl, costCurrency, salePrice, saleCurrency, language]
+);
+
     </div>
   );
 };
