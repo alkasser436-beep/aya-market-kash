@@ -559,28 +559,53 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
       const timeoutId = window.setTimeout(() => controller.abort(), 25000);
 
       try {
+        const endpoint = apiUrl('/api/vision/scan-product', serverUrl);
         const [localBarcode, visionPayload] = await Promise.all([
           preDetectedBarcode
             ? Promise.resolve(preDetectedBarcode)
             : detectBarcodeLocally(dataUrl),
-          fetch(apiUrl('/api/vision/scan-product', serverUrl), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ imageBase64: dataUrl, mimeType }),
-            signal: controller.signal,
-          })
-            .then(async (res) => {
-              const json = (await res.json()) as Partial<VisionProductResult> & {
-                error?: string;
+          (async () => {
+            if (!endpoint || endpoint.startsWith('/api/')) {
+              return {
+                ok: false,
+                json: {
+                  error:
+                    language === 'ar'
+                      ? 'عنوان السيرفر (serverUrl) غير مضبوط في نسخة الموبايل.'
+                      : 'Server URL is not configured on mobile.',
+                },
               };
+            }
+
+            try {
+              const res = await fetch(endpoint, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ imageBase64: dataUrl, mimeType }),
+                signal: controller.signal,
+              });
+              const text = await res.text();
+              let json: Partial<VisionProductResult> & { error?: string } = {};
+              try {
+                json = JSON.parse(text) as Partial<VisionProductResult> & { error?: string };
+              } catch {
+                json = { error: text || `HTTP ${res.status}` };
+              }
               return { ok: res.ok, json };
-            })
-            .catch(() => ({
-              ok: false,
-              json: { error: '' } as Partial<VisionProductResult> & { error?: string },
-            })),
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : 'Network error';
+              return {
+                ok: false,
+                json: {
+                  error:
+                    language === 'ar'
+                      ? `تعذر الوصول إلى السيرفر (${endpoint}): ${msg}`
+                      : `Cannot reach server (${endpoint}): ${msg}`,
+                },
+              };
+            }
+          })(),
         ]);
-        window.clearTimeout(timeoutId);
 
         const vData = visionPayload.ok ? visionPayload.json : {};
         const resolvedBarcode = (preDetectedBarcode || localBarcode || vData.barcode || '')
@@ -666,6 +691,7 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
           }
         }, 120);
       } finally {
+        window.clearTimeout(timeoutId);
         setAnalyzing(false);
       }
     },
@@ -1248,7 +1274,7 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
                         <span>{t.analyzingBoth}</span>
                       </div>
                     ) : visionError ? (
-                      <p className="text-amber-700 dark:text-amber-400 font-medium">{visionError}</p>
+                      <p className="text-amber-700 dark:text-amber-400 font-medium break-words">{visionError}</p>
                     ) : (
                       <p className="text-emerald-700 dark:text-emerald-400 font-medium">
                         {visionNote}
