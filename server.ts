@@ -3,6 +3,7 @@ import express from 'express';
 import http from 'http';
 import path from 'path';
 import fs from 'fs';
+import os from 'os';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 
@@ -36,8 +37,34 @@ function getGeminiClient(): GoogleGenAI | null {
   return cachedAi;
 }
 
+// Allow cross-origin LAN requests from the Android APK to the desktop server
+app.use('/api', (req, res, next) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  if (req.method === 'OPTIONS') {
+    res.sendStatus(204);
+    return;
+  }
+  next();
+});
+
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true, visionConfigured: Boolean(process.env.GEMINI_API_KEY) });
+});
+
+app.get('/api/network-info', (_req, res) => {
+  const interfaces = os.networkInterfaces();
+  const lanIps: string[] = [];
+  for (const name of Object.keys(interfaces)) {
+    for (const info of interfaces[name] || []) {
+      if (info && info.family === 'IPv4' && !info.internal) {
+        lanIps.push(info.address);
+      }
+    }
+  }
+  const preferredHost = lanIps[0] || '127.0.0.1';
+  res.json({ lanIps, port: PORT, preferredUrl: `http://${preferredHost}:${PORT}` });
 });
 
 app.post('/api/vision/scan-product', async (req, res) => {

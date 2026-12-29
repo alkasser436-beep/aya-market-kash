@@ -37,10 +37,24 @@ export const PairMobileModal: React.FC<PairMobileModalProps> = ({
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [copied, setCopied] = useState(false);
 
-  const mobileUrl =
-    typeof window !== 'undefined'
-      ? `${window.location.origin}/?mode=mobile&room=${roomId}`
-      : `/?mode=mobile&room=${roomId}`;
+  const [lanBaseUrl, setLanBaseUrl] = useState<string>('');
+
+  useEffect(() => {
+    if (!isOpen || typeof window === 'undefined') return;
+    const host = window.location.hostname;
+    if (host === 'localhost' || host === '127.0.0.1') {
+      void fetch('/api/network-info')
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data: { preferredUrl?: string } | null) => {
+          if (data?.preferredUrl) setLanBaseUrl(data.preferredUrl);
+        })
+        .catch(() => {});
+    }
+  }, [isOpen]);
+
+  const effectiveOrigin =
+    lanBaseUrl || (typeof window !== 'undefined' ? window.location.origin : '');
+  const mobileUrl = `${effectiveOrigin}/?mode=mobile&room=${roomId}`;
 
   useEffect(() => {
     if (!isOpen) return;

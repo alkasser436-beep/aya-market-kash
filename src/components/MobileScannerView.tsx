@@ -26,6 +26,7 @@ import type {
   VisionProductResult,
 } from '../types';
 import { STRINGS } from '../i18n/translations';
+import { apiUrl, getApiBase, isNativePlatform, setApiBase } from '../utils/apiBase';
 import { generateUniqueBarcode } from '../utils/barcode';
 import { formatLbp, formatUsd, getDualPrices } from '../utils/currency';
 import { detectBarcodeLocally, findCatalogMatch } from '../utils/localBarcode';
@@ -161,6 +162,9 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
   });
   const [editingRoom, setEditingRoom] = useState(false);
   const [roomDraft, setRoomDraft] = useState(roomId);
+  const [serverUrl, setServerUrl] = useState<string>(() => getApiBase());
+  const [serverDraft, setServerDraft] = useState<string>(() => getApiBase());
+  const isNative = isNativePlatform();
   const [presence, setPresence] = useState<SyncPresence>({ desktopCount: 0, mobileCount: 1 });
   const [connected, setConnected] = useState(false);
   const [isOnline, setIsOnline] = useState(
@@ -274,7 +278,7 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
     const remaining: OutboxEntry[] = [];
     for (const entry of items) {
       try {
-        const res = await fetch('/api/sync/products', {
+        const res = await fetch(apiUrl('/api/sync/products', serverUrl), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(entry),
@@ -290,7 +294,7 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
     }
     saveOutbox(remaining);
     setOutboxCount(remaining.length);
-  }, []);
+  }, [serverUrl]);
 
   useEffect(() => {
     const onOnline = () => {
@@ -309,9 +313,12 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
   // Subscribe to SSE room presence & live desktop catalog updates
   useEffect(() => {
     if (!roomId || roomId.length < 4) return;
+    if (isNative && !serverUrl) return;
     setCatalog(loadCachedCatalog(roomId));
 
-    const es = new EventSource(`/api/sync/stream?room=${encodeURIComponent(roomId)}&role=mobile`);
+    const es = new EventSource(
+      apiUrl(`/api/sync/stream?room=${encodeURIComponent(roomId)}&role=mobile`, serverUrl)
+    );
 
     es.onopen = () => setConnected(true);
     es.onerror = () => setConnected(false);
@@ -357,7 +364,7 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
     });
 
     const pollOnce = () => {
-      void fetch(`/api/sync/poll?room=${encodeURIComponent(roomId)}&role=mobile`, {
+      void fetch(apiUrl(`/api/sync/poll?room=${encodeURIComponent(roomId)}&role=mobile`, serverUrl), {
         cache: 'no-store',
       })
         .then((res) => (res.ok ? res.json() : null))
@@ -388,7 +395,7 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
       es.close();
       setConnected(false);
     };
-  }, [roomId]);
+  }, [roomId, serverUrl, isNative]);
 
   const applyCatalogMatch = useCallback(
     (found: { match: CatalogProductSummary; matchType: 'barcode' | 'attributes' } | null) => {
@@ -428,7 +435,7 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
       // Run fast local barcode decode in parallel with Gemini Vision back-of-pack extraction
       const [localBarcode, visionPayload] = await Promise.all([
         detectBarcodeLocally(dataUrl),
-        fetch('/api/vision/scan-product', {
+        fetch(apiUrl('/api/vision/scan-product', serverUrl), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ imageBase64: dataUrl, mimeType }),
@@ -659,7 +666,7 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
 
     setSending(true);
     try {
-      const res = await fetch('/api/sync/products', {
+      const res = await fetch(apiUrl('/api/sync/products', serverUrl), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(entry),
@@ -825,6 +832,58 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
 
       {/* Single Focused Mobile Screen: Camera + Quantity + Pricing Only */}
       <main className="flex-1 w-full max-w-lg mx-auto px-4 py-4 space-y-4">
+        {isNative && !serverUrl && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const clean = setApiBase(serverDraft);
+              if (clean) setServerUrl(clean);
+            }}
+            className="rounded-xl border border-teal-500/40 bg-teal-50/70 dark:bg-teal-950/30 p-3.5 space-y-2"
+          >
+            <p className="text-xs font-semibold text-teal-900 dark:text-teal-200">
+              {language === 'ar'
+                ? 'أدخل عنوان الكمبيوتر على شبكة Wi-Fi (مثال: http://192.168.1.25:3000)'
+                : 'Enter your PC Wi-Fi address (e.g. http://192.168.1.25:3000)'}
+            </p>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={serverDraft}
+                onChange={(e) => setServerDraft(e.target.value)}
+                placeholder="http://192.168.1.25:3000"
+                dir="ltr"
+                className="min-w-0 flex-1 rounded-lg border border-teal-600/40 bg-white dark:bg-slate-900 px-3 py-2 font-mono text-xs outline-none"
+              />
+              <button
+                type="submit"
+                className="rounded-lg bg-teal-700 px-3 py-2 text-xs font-semibold text-white whitespace-nowrap cursor-pointer"
+              >
+                {language === 'ar' ? 'حفظ' : 'Save'}
+              </button>
+            </div>
+          </form>
+        )}
+
+        {isNative && serverUrl && (
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121A24] px-3 py-1.5 text-[11px]">
+            <span className="font-mono text-slate-600 dark:text-slate-300 truncate" dir="ltr">
+              {serverUrl}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setServerDraft(serverUrl);
+                setApiBase('');
+                setServerUrl('');
+              }}
+              className="text-teal-700 dark:text-teal-400 font-semibold shrink-0 cursor-pointer"
+            >
+              {language === 'ar' ? 'تغيير' : 'Change'}
+            </button>
+          </div>
+        )}
+
         {!isOnline && (
           <div className="flex items-center gap-2 rounded-xl border border-amber-400/50 bg-amber-50 dark:bg-amber-950/30 px-3.5 py-2.5 text-xs font-medium text-amber-800 dark:text-amber-300">
             <WifiOff className="h-4 w-4 shrink-0" />

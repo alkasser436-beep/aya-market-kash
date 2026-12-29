@@ -33,6 +33,7 @@ import {
 } from './db/indexedDb';
 import { useBarcodeScanner } from './hooks/useBarcodeScanner';
 import { useOnlineStatus } from './hooks/usePWAInstall';
+import { isNativePlatform } from './utils/apiBase';
 import { getDualPrices, roundLbp, toLbp, toUsd } from './utils/currency';
 import { exportExcelBackup, exportJsonBackup, parseExcelProducts, parseJsonBackup } from './utils/backup';
 import { playMobileArrival, playSaleComplete, playScanError, playScanSuccess } from './utils/sound';
@@ -136,7 +137,9 @@ export default function App() {
     };
   }, []);
 
-  const [isMobileMode, setIsMobileMode] = useState<boolean>(initialParams.mobile);
+  const [isMobileMode, setIsMobileMode] = useState<boolean>(
+    () => initialParams.mobile || isNativePlatform()
+  );
   const [roomId, setRoomId] = useState<string>(() =>
     initialParams.room.length >= 4 ? initialParams.room : getOrCreateDesktopRoom()
   );
