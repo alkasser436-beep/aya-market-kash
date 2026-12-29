@@ -3,6 +3,7 @@ import { Printer, X } from 'lucide-react';
 import type { AppSettings, PaperSize, SaleRecord } from '../types';
 import { STRINGS } from '../i18n/translations';
 import { formatDateTime, formatLbp, formatRate, formatUsd } from '../utils/currency';
+import { formatWeight } from '../utils/barcode';
 
 interface ReceiptModalProps {
   sale: SaleRecord | null;
@@ -162,31 +163,38 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                 </tr>
               </thead>
               <tbody>
-                {sale.items.map((item, idx) => (
-                  <tr
-                    key={`${item.productId}_${idx}`}
-                    className="border-b border-dotted border-slate-300 align-top"
-                  >
-                    <td className="py-1.5 pe-0.5">
-                      <div className="font-medium leading-snug">{item.name}</div>
-                      {(item.flavor || item.size) && (
-                        <div className="text-[10px] text-slate-600">
-                          {[item.flavor, item.size].filter(Boolean).join(' · ')}
-                        </div>
-                      )}
-                      <div className="text-[10px] text-slate-600 font-mono tabular-nums">
-                        {formatLbp(item.lineTotalLbp, 1, lang)}
-                      </div>
-                    </td>
-                    <td className="py-1.5 text-center font-mono tabular-nums">{item.quantity}</td>
-                    <td
-                      className="py-1.5 text-end font-mono font-semibold tabular-nums"
-                      dir="ltr"
+                {sale.items.map((item, idx) => {
+                  const isWeight = item.isWeightItem || item.unitType === 'weight';
+                  return (
+                    <tr
+                      key={`${item.productId}_${idx}`}
+                      className="border-b border-dotted border-slate-300 align-top"
                     >
-                      {formatUsd(item.lineTotalUsd)}
-                    </td>
-                  </tr>
-                ))}
+                      <td className="py-1.5 pe-0.5">
+                        <div className="font-medium leading-snug">{item.name}</div>
+                        {(item.flavor || item.size) && (
+                          <div className="text-[10px] text-slate-600">
+                            {[item.flavor, item.size].filter(Boolean).join(' · ')}
+                          </div>
+                        )}
+                        <div className="text-[10px] text-slate-600 font-mono tabular-nums">
+                          {isWeight
+                            ? `${formatLbp(item.unitPriceLbp, 1, lang)}${t.perKgShort} × ${formatWeight(item.quantity, lang)} = ${formatLbp(item.lineTotalLbp, 1, lang)}`
+                            : formatLbp(item.lineTotalLbp, 1, lang)}
+                        </div>
+                      </td>
+                      <td className="py-1.5 text-center font-mono tabular-nums whitespace-nowrap">
+                        {isWeight ? formatWeight(item.quantity, lang) : item.quantity}
+                      </td>
+                      <td
+                        className="py-1.5 text-end font-mono font-semibold tabular-nums"
+                        dir="ltr"
+                      >
+                        {formatUsd(item.lineTotalUsd)}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
 

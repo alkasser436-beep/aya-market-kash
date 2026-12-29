@@ -18,20 +18,23 @@ import {
   type PendingScan,
   type PriceHistoryEntry,
   type Product,
+  type UnitType,
   type VisionProductResult,
 } from '../types';
 import { localizeCategory, STRINGS } from '../i18n/translations';
 import { formatLbp, formatUsd, getDualPrices } from '../utils/currency';
-import { generateUniqueBarcode } from '../utils/barcode';
+import { generateUniqueBarcode, generateUniquePlu, normalizePluCode, roundQty3 } from '../utils/barcode';
 import { BarcodeSvg } from './BarcodeSvg';
 
 interface ProductModalProps {
   isOpen: boolean;
   editingProduct: Product | null;
   existingBarcodes: Set<string>;
+  existingPlus?: Set<string>;
   prefill?: { barcode?: string; name?: string } | null;
   initialPendingScan?: PendingScan | null;
   initialOpenVision?: boolean;
+  initialUnitType?: UnitType;
   settings: AppSettings;
   isOnline: boolean;
   onClose: () => void;
@@ -74,9 +77,11 @@ export const ProductModal: React.FC<ProductModalProps> = ({
   isOpen,
   editingProduct,
   existingBarcodes,
+  existingPlus = new Set(),
   prefill,
   initialPendingScan,
   initialOpenVision = false,
+  initialUnitType = 'piece',
   settings,
   isOnline,
   onClose,
@@ -94,6 +99,8 @@ export const ProductModal: React.FC<ProductModalProps> = ({
   const [barcodeFormat, setBarcodeFormat] = useState<BarcodeFormat>(
     settings.labelSettings?.barcodeFormat || 'EAN13'
   );
+  const [unitType, setUnitType] = useState<UnitType>(initialUnitType);
+  const [pluCode, setPluCode] = useState('');
   const [category, setCategory] = useState<string>(PRODUCT_CATEGORIES[0]);
   const [stock, setStock] = useState('');
   const [costPrice, setCostPrice] = useState('');
@@ -154,6 +161,8 @@ export const ProductModal: React.FC<ProductModalProps> = ({
         editingProduct.barcodeStatus ||
           (editingProduct.barcode.trim() ? 'verified' : 'pending_barcode')
       );
+      setUnitType(editingProduct.unitType || 'piece');
+      setPluCode(editingProduct.pluCode || '');
       setCategory(editingProduct.category || PRODUCT_CATEGORIES[0]);
       setStock(String(editingProduct.stock));
       setCostPrice(editingProduct.costPrice > 0 ? String(editingProduct.costPrice) : '');
@@ -168,6 +177,8 @@ export const ProductModal: React.FC<ProductModalProps> = ({
       setDetails('');
       setBarcode(prefill?.barcode || '');
       setBarcodeStatus(prefill?.barcode ? 'verified' : 'pending_barcode');
+      setUnitType(initialUnitType);
+      setPluCode(initialUnitType === 'weight' ? generateUniquePlu(existingPlus) : '');
       setCategory(PRODUCT_CATEGORIES[0]);
       setStock('');
       setCostPrice('');
@@ -189,7 +200,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({
       window.clearTimeout(focusTimer);
       stopCamera();
     };
-  }, [isOpen, editingProduct, prefill, initialPendingScan, initialOpenVision]);
+  }, [isOpen, editingProduct, prefill, initialPendingScan, initialOpenVision, initialUnitType, existingPlus]);
 
   // If opened from a queued offline image, auto-load & analyze when online
   useEffect(() => {
@@ -417,14 +428,24 @@ export const ProductModal: React.FC<ProductModalProps> = ({
       return;
     }
 
-    const stockNum = Math.max(0, parseInt(stock, 10) || 0);
+    const stockNum =
+      unitType === 'weight'
+        ? Math.max(0, roundQty3(Number(stock) || 0))
+        : Math.max(0, parseInt(stock, 10) || 0);
     const now = Date.now();
     const trimmedBarcode = barcode.trim();
-    const nextBarcodeStatus: BarcodeStatus = trimmedBarcode
-      ? barcodeStatus === 'generated'
-        ? 'generated'
-        : 'verified'
-      : 'pending_barcode';
+    const nextPlu =
+      unitType === 'weight'
+        ? normalizePluCode(pluCode.trim() || generateUniquePlu(existingPlus))
+        : undefined;
+    const nextBarcodeStatus: BarcodeStatus =
+      unitType === 'weight'
+        ? 'verified'
+        : trimmedBarcode
+        ? barcodeStatus === 'generated'
+          ? 'generated'
+          : 'verified'
+        : 'pending_barcode';
 
     let nextHistory: PriceHistoryEntry[] = editingProduct?.priceHistory
       ? [...editingProduct.priceHistory]
@@ -468,6 +489,8 @@ export const ProductModal: React.FC<ProductModalProps> = ({
       costCurrency,
       salePrice: saleNum,
       saleCurrency,
+      unitType,
+      pluCode: nextPlu,
       priceHistory: nextHistory.length > 0 ? nextHistory.slice(0, 50) : undefined,
       createdAt: editingProduct?.createdAt || now,
       updatedAt: now,
@@ -731,6 +754,71 @@ export const ProductModal: React.FC<ProductModalProps> = ({
             </div>
           )}
 
+          {/* Pricing Unit Type Selector (Piece vs Weight Scale) */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 p-3">
+            <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+              {t.unitTypeLabel}
+            </span>
+            <div className="inline-flex rounded-lg bg-slate-200/80 dark:bg-slate-800 p-0.5">
+              <button
+                type="button"
+                onClick={() => setUnitType('piece')}
+                className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                  unitType === 'piece'
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                {t.unitPiece}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setUnitType('weight');
+                  if (!pluCode.trim()) setPluCode(generateUniquePlu(existingPlus));
+                }}
+                className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                  unitType === 'weight'
+                    ? 'bg-teal-700 text-white shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                {t.unitWeight}
+              </button>
+            </div>
+          </div>
+
+          {unitType === 'weight' && (
+            <div className="rounded-lg border border-teal-600/40 bg-teal-50/40 dark:bg-teal-950/20 p-3.5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-semibold text-teal-900 dark:text-teal-300">
+                  {t.pluCodeLabel}
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setPluCode(generateUniquePlu(existingPlus))}
+                  className="inline-flex items-center gap-1 rounded-md border border-teal-600/40 bg-white dark:bg-slate-900 px-2 py-0.5 text-[11px] font-semibold text-teal-800 dark:text-teal-300 cursor-pointer"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  <span>{lang === 'ar' ? 'توليد تلقائي' : 'Auto-assign'}</span>
+                </button>
+              </div>
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={5}
+                value={pluCode}
+                onChange={(e) => setPluCode(e.target.value.replace(/\D/g, '').slice(0, 5))}
+                placeholder="00101"
+                className="w-full rounded-lg border border-teal-600/40 bg-white dark:bg-slate-900 px-3 py-2 font-mono text-sm font-bold text-slate-900 dark:text-slate-100 outline-none focus:border-teal-700 tabular-nums"
+                dir="ltr"
+              />
+              <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                {t.weightBarcodeHint}
+              </p>
+            </div>
+          )}
+
           {/* Main Product Fields */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="sm:col-span-2">
@@ -742,7 +830,15 @@ export const ProductModal: React.FC<ProductModalProps> = ({
                 type="text"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder={lang === 'ar' ? 'مثال: شيبس ماستر، عصير مراعي' : 'e.g. Chips, Mango Juice'}
+                placeholder={
+                  unitType === 'weight'
+                    ? lang === 'ar'
+                      ? 'مثال: بندورة، خيار، تفاح، جبنة عكاوي'
+                      : 'e.g. Tomatoes, Apples, Cheese'
+                    : lang === 'ar'
+                    ? 'مثال: شيبس ماستر، عصير مراعي'
+                    : 'e.g. Chips, Mango Juice'
+                }
                 className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 outline-none focus:border-teal-600 dark:focus:border-teal-400"
               />
             </div>
@@ -889,13 +985,19 @@ export const ProductModal: React.FC<ProductModalProps> = ({
           <div className="border-t border-slate-200 dark:border-slate-800 pt-4 grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
               <label className="block text-xs font-semibold text-teal-800 dark:text-teal-300 mb-1">
-                {lang === 'ar' ? 'الكمية المتوفرة (المخزون)' : 'Available Quantity (Stock)'}
+                {unitType === 'weight'
+                  ? lang === 'ar'
+                    ? 'الكمية المتوفرة (كغ)'
+                    : 'Available Stock (kg)'
+                  : lang === 'ar'
+                  ? 'الكمية المتوفرة (المخزون)'
+                  : 'Available Quantity (Stock)'}
               </label>
               <input
                 ref={stockInputRef}
                 type="number"
                 min="0"
-                step="1"
+                step={unitType === 'weight' ? 'any' : '1'}
                 value={stock}
                 onChange={(e) => setStock(e.target.value)}
                 placeholder="0"
@@ -906,7 +1008,13 @@ export const ProductModal: React.FC<ProductModalProps> = ({
 
             <div>
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                {lang === 'ar' ? 'سعر التكلفة (اختياري)' : 'Cost Price (optional)'}
+                {unitType === 'weight'
+                  ? lang === 'ar'
+                    ? 'تكلفة الكيلو (اختياري)'
+                    : 'Cost / kg (optional)'
+                  : lang === 'ar'
+                  ? 'سعر التكلفة (اختياري)'
+                  : 'Cost Price (optional)'}
               </label>
               <div className="flex rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 overflow-hidden focus-within:border-teal-600 dark:focus-within:border-teal-400">
                 <input
@@ -939,7 +1047,13 @@ export const ProductModal: React.FC<ProductModalProps> = ({
 
             <div>
               <label className="block text-xs font-semibold text-slate-900 dark:text-slate-100 mb-1">
-                {lang === 'ar' ? 'سعر البيع *' : 'Sale Price *'}
+                {unitType === 'weight'
+                  ? lang === 'ar'
+                    ? 'سعر بيع الكيلو *'
+                    : 'Sale Price / kg *'
+                  : lang === 'ar'
+                  ? 'سعر البيع *'
+                  : 'Sale Price *'}
               </label>
               <div className="flex rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 overflow-hidden focus-within:border-teal-600 dark:focus-within:border-teal-400">
                 <input
@@ -973,7 +1087,15 @@ export const ProductModal: React.FC<ProductModalProps> = ({
 
           {unitProfitUsd !== null && saleNum > 0 && (
             <div className="text-xs text-slate-600 dark:text-slate-400 flex items-center gap-2 tabular-nums">
-              <span>{lang === 'ar' ? 'صافي الربح للقطعة:' : 'Unit profit:'}</span>
+              <span>
+                {unitType === 'weight'
+                  ? lang === 'ar'
+                    ? 'صافي الربح للكيلو:'
+                    : 'Profit per kg:'
+                  : lang === 'ar'
+                  ? 'صافي الربح للقطعة:'
+                  : 'Unit profit:'}
+              </span>
               <strong
                 className={
                   unitProfitUsd >= 0

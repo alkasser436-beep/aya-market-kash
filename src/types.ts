@@ -2,7 +2,8 @@ export type Language = 'ar' | 'en';
 export type Currency = 'USD' | 'LBP';
 export type PaperSize = '80mm' | '58mm' | 'A4' | 'A5';
 export type ThemeMode = 'light' | 'dark';
-export type AppView = 'pos' | 'inventory' | 'labels' | 'reports' | 'settings';
+export type AppView = 'pos' | 'inventory' | 'scale' | 'labels' | 'reports' | 'settings';
+export type UnitType = 'piece' | 'weight';
 export type BarcodeFormat = 'EAN13' | 'CODE128';
 export type LabelAlign = 'center' | 'right' | 'left';
 export type LabelPrintMode = 'thermal' | 'a4-grid';
@@ -89,6 +90,8 @@ export interface Product {
   salePrice: number;
   saleCurrency: Currency;
   priceHistory?: PriceHistoryEntry[];
+  unitType?: UnitType;
+  pluCode?: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -105,6 +108,8 @@ export interface CatalogProductSummary {
   costCurrency: Currency;
   salePrice: number;
   saleCurrency: Currency;
+  unitType?: UnitType;
+  pluCode?: string;
 }
 
 export interface CartItem {
@@ -119,6 +124,9 @@ export interface CartItem {
   unitCurrency: Currency;
   unitCost: number;
   costCurrency: Currency;
+  unitType?: UnitType;
+  isWeightItem?: boolean;
+  weightGrams?: number;
 }
 
 export interface SaleItem {
@@ -133,6 +141,9 @@ export interface SaleItem {
   lineTotalUsd: number;
   lineTotalLbp: number;
   lineProfitUsd: number;
+  unitType?: UnitType;
+  isWeightItem?: boolean;
+  weightGrams?: number;
 }
 
 export interface SaleRecord {

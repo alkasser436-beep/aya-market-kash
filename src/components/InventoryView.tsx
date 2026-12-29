@@ -6,6 +6,7 @@ import {
   History,
   Pencil,
   Plus,
+  Scale,
   ScanLine,
   Search,
   Trash2,
@@ -18,6 +19,7 @@ import {
 } from '../types';
 import { localizeCategory, STRINGS } from '../i18n/translations';
 import { formatDateTime, formatLbp, formatUsd, getDualPrices } from '../utils/currency';
+import { formatWeight, normalizePluCode } from '../utils/barcode';
 
 interface InventoryViewProps {
   products: Product[];
@@ -27,10 +29,11 @@ interface InventoryViewProps {
   onDelete: (product: Product) => void;
   onAdjustStock: (product: Product, delta: number) => void;
   onPrintBarcode: (product: Product) => void;
+  onWeighProduct?: (product: Product) => void;
   onExportExcel: () => void;
 }
 
-type StockFilter = 'all' | 'low' | 'out' | 'pending_barcode';
+type StockFilter = 'all' | 'weight' | 'low' | 'out' | 'pending_barcode';
 
 export const InventoryView: React.FC<InventoryViewProps> = ({
   products,
@@ -40,6 +43,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   onDelete,
   onAdjustStock,
   onPrintBarcode,
+  onWeighProduct,
   onExportExcel,
 }) => {
   const lang = settings.language || 'ar';
@@ -56,6 +60,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     let lowStockCount = 0;
     let outOfStockCount = 0;
     let pendingBarcodeCount = 0;
+    let weightCount = 0;
     let totalRetailValueUsd = 0;
 
     for (const p of products) {
@@ -63,7 +68,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       if (p.stock <= 0) outOfStockCount += 1;
       else if (p.stock < settings.lowStockThreshold) lowStockCount += 1;
 
-      if (p.barcodeStatus === 'pending_barcode' || !p.barcode.trim()) {
+      if (p.unitType === 'weight') {
+        weightCount += 1;
+      } else if (p.barcodeStatus === 'pending_barcode' || !p.barcode.trim()) {
         pendingBarcodeCount += 1;
       }
 
@@ -78,10 +85,11 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
     return {
       skuCount: products.length,
-      totalUnits,
+      totalUnits: Math.round(totalUnits * 1000) / 1000,
       lowStockCount,
       outOfStockCount,
       pendingBarcodeCount,
+      weightCount,
       totalRetailValueUsd,
       totalRetailValueLbp: totalRetailValueUsd * settings.exchangeRate,
     };
@@ -98,12 +106,13 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return products.filter((p) => {
+      if (stockFilter === 'weight' && p.unitType !== 'weight') return false;
       if (stockFilter === 'low' && (p.stock <= 0 || p.stock >= settings.lowStockThreshold)) return false;
       if (stockFilter === 'out' && p.stock > 0) return false;
       if (
         stockFilter === 'pending_barcode' &&
-        p.barcodeStatus !== 'pending_barcode' &&
-        Boolean(p.barcode.trim())
+        (p.unitType === 'weight' ||
+          (p.barcodeStatus !== 'pending_barcode' && Boolean(p.barcode.trim())))
       ) {
         return false;
       }
@@ -114,7 +123,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         p.flavor.toLowerCase().includes(q) ||
         p.size.toLowerCase().includes(q) ||
         (p.details || '').toLowerCase().includes(q) ||
-        p.barcode.toLowerCase().includes(q)
+        p.barcode.toLowerCase().includes(q) ||
+        (p.pluCode || '').toLowerCase().includes(q)
       );
     });
   }, [products, search, stockFilter, categoryFilter, settings.lowStockThreshold]);
@@ -264,6 +274,13 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             [
               { id: 'all', label: t.all },
               {
+                id: 'weight',
+                label:
+                  stats.weightCount > 0
+                    ? `${t.weightFilterTab} (${stats.weightCount})`
+                    : t.weightFilterTab,
+              },
+              {
                 id: 'low',
                 label:
                   lang === 'ar'
@@ -339,8 +356,10 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   const profitUsd = product.costPrice > 0 ? saleDual.usd - costDual.usd : null;
                   const out = product.stock <= 0;
                   const low = !out && product.stock < settings.lowStockThreshold;
+                  const isWeight = product.unitType === 'weight';
                   const isPendingBarcode =
-                    product.barcodeStatus === 'pending_barcode' || !product.barcode.trim();
+                    !isWeight &&
+                    (product.barcodeStatus === 'pending_barcode' || !product.barcode.trim());
                   const historyCount = product.priceHistory?.length || 0;
 
                   return (
@@ -362,7 +381,15 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                       </td>
 
                       <td className="py-3 px-4 text-xs">
-                        {isPendingBarcode ? (
+                        {isWeight ? (
+                          <span
+                            className="inline-flex items-center gap-1 font-mono font-semibold text-teal-800 dark:text-teal-300 whitespace-nowrap tabular-nums"
+                            dir="ltr"
+                          >
+                            <Scale className="h-3.5 w-3.5 shrink-0" />
+                            <span>PLU {normalizePluCode(product.pluCode || '00101')}</span>
+                          </span>
+                        ) : isPendingBarcode ? (
                           <span className="inline-flex items-center gap-1 font-medium text-amber-700 dark:text-amber-400 whitespace-nowrap">
                             <Clock className="h-3.5 w-3.5 shrink-0" />
                             <span>{t.pendingBarcodeBadge}</span>
@@ -393,7 +420,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                             -
                           </button>
                           <span
-                            className={`min-w-[3.5rem] text-center font-mono text-xs font-bold tabular-nums ${
+                            className={`min-w-[4.5rem] text-center font-mono text-xs font-bold tabular-nums whitespace-nowrap ${
                               out
                                 ? 'text-red-600 dark:text-red-400'
                                 : low
@@ -401,7 +428,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                                 : 'text-slate-900 dark:text-slate-100'
                             }`}
                           >
-                            {product.stock}
+                            {isWeight ? formatWeight(product.stock, lang) : product.stock}
                             {out ? ` (${t.outTag})` : low ? ` (${t.lowTag})` : ''}
                           </span>
                           <button
@@ -423,6 +450,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                               dir="ltr"
                             >
                               {formatUsd(costDual.usd)}
+                              {isWeight ? t.perKgShort : ''}
                             </div>
                             <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                               {formatLbp(costDual.lbp, settings.lbpRounding, lang)}
@@ -439,9 +467,15 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                           dir="ltr"
                         >
                           {formatUsd(saleDual.usd)}
+                          {isWeight && (
+                            <span className="text-[10px] font-normal text-slate-500 ms-0.5">
+                              {t.perKgShort}
+                            </span>
+                          )}
                         </div>
                         <div className="font-mono text-[11px] text-teal-700 dark:text-teal-400 tabular-nums">
                           {formatLbp(saleDual.lbp, settings.lbpRounding, lang)}
+                          {isWeight ? t.perKgShort : ''}
                         </div>
                       </td>
 
@@ -473,6 +507,17 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                               aria-label={t.priceHistoryBtn}
                             >
                               <History className="h-4 w-4" />
+                            </button>
+                          )}
+                          {isWeight && onWeighProduct && (
+                            <button
+                              type="button"
+                              onClick={() => onWeighProduct(product)}
+                              className="rounded-lg p-1.5 text-teal-700 dark:text-teal-400 hover:bg-teal-50 dark:hover:bg-teal-950/30 transition-colors cursor-pointer"
+                              title={t.weighAndPrint}
+                              aria-label={t.weighAndPrint}
+                            >
+                              <Scale className="h-4 w-4" />
                             </button>
                           )}
                           <button

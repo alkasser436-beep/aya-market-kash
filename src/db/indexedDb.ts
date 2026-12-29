@@ -166,7 +166,7 @@ export async function recordSaleAtomic(
     if (existing) {
       const next: Product = {
         ...existing,
-        stock: Math.max(0, existing.stock - item.quantity),
+        stock: Math.max(0, Math.round((existing.stock - item.quantity) * 1000) / 1000),
         updatedAt: Date.now(),
       };
       pStore.put(next);

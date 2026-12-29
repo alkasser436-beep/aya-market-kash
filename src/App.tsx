@@ -17,6 +17,7 @@ import {
   type SaleRecord,
   type SyncPresence,
   type SyncProductPayload,
+  type UnitType,
 } from './types';
 import { getInitialLanguage, persistLanguage, STRINGS } from './i18n/translations';
 import {
@@ -34,12 +35,20 @@ import {
 import { useBarcodeScanner } from './hooks/useBarcodeScanner';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import { isNativePlatform } from './utils/apiBase';
-import { getDualPrices, roundLbp, toLbp, toUsd } from './utils/currency';
+import { formatLbp, getDualPrices, roundLbp, toLbp, toUsd } from './utils/currency';
+import {
+  formatWeight,
+  generateUniquePlu,
+  normalizePluCode,
+  parseWeightBarcode,
+  roundQty3,
+} from './utils/barcode';
 import { exportExcelBackup, exportJsonBackup, parseExcelProducts, parseJsonBackup } from './utils/backup';
 import { playMobileArrival, playSaleComplete, playScanError, playScanSuccess } from './utils/sound';
 import { TopBar } from './components/TopBar';
 import { PosView } from './components/PosView';
 import { InventoryView } from './components/InventoryView';
+import { ScaleView } from './components/ScaleView';
 import { BarcodeLabelsView } from './components/BarcodeLabelsView';
 import { ReportsView } from './components/ReportsView';
 import { SettingsView } from './components/SettingsView';
@@ -121,11 +130,13 @@ export default function App() {
   const [productPrefill, setProductPrefill] = useState<{ barcode?: string; name?: string } | null>(null);
   const [modalOpenVision, setModalOpenVision] = useState(false);
   const [modalPendingScan, setModalPendingScan] = useState<PendingScan | null>(null);
+  const [modalInitialUnitType, setModalInitialUnitType] = useState<UnitType>('piece');
 
   const [receiptSale, setReceiptSale] = useState<SaleRecord | null>(null);
   const [receiptAutoPrint, setReceiptAutoPrint] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Product | null>(null);
   const [labelTargetProductId, setLabelTargetProductId] = useState<string | null>(null);
+  const [scaleTargetProductId, setScaleTargetProductId] = useState<string | null>(null);
 
   // Separate Mobile <-> Desktop Mode & Real-Time Sync State
   const initialParams = useMemo(() => {
@@ -476,6 +487,8 @@ export default function App() {
         costCurrency: p.costCurrency,
         salePrice: p.salePrice,
         saleCurrency: p.saleCurrency,
+        unitType: p.unitType,
+        pluCode: p.pluCode,
       }));
       void fetch('/api/sync/catalog', {
         method: 'POST',
@@ -497,18 +510,72 @@ export default function App() {
   }, [settings, updateSettings]);
 
   const openNewProductModal = useCallback(
-    (opts?: { barcode?: string; name?: string; openVision?: boolean; pendingScan?: PendingScan }) => {
+    (opts?: {
+      barcode?: string;
+      name?: string;
+      openVision?: boolean;
+      pendingScan?: PendingScan;
+      unitType?: UnitType;
+    }) => {
       setEditingProduct(null);
       setProductPrefill(opts?.barcode || opts?.name ? { barcode: opts?.barcode, name: opts?.name } : null);
       setModalOpenVision(Boolean(opts?.openVision));
       setModalPendingScan(opts?.pendingScan || null);
+      setModalInitialUnitType(opts?.unitType || 'piece');
       setProductModalOpen(true);
     },
     []
   );
 
+  const addWeightedItemToCart = useCallback(
+    (product: Product, weightKg: number, labelBarcode?: string) => {
+      const safeWeight = roundQty3(Math.max(0.001, weightKg));
+      const addedGrams = Math.round(safeWeight * 1000);
+      setCart((prev) => {
+        const idx = prev.findIndex((c) => c.productId === product.id);
+        if (idx >= 0) {
+          const nextQty = roundQty3(prev[idx].quantity + safeWeight);
+          const updated = [...prev];
+          updated[idx] = {
+            ...updated[idx],
+            quantity: nextQty,
+            unitType: 'weight',
+            isWeightItem: true,
+            weightGrams: Math.round(nextQty * 1000),
+          };
+          setSelectedCartIndex(idx);
+          return updated;
+        }
+        const nextItem: CartItem = {
+          productId: product.id,
+          barcode: labelBarcode || product.barcode,
+          name: product.name,
+          flavor: product.flavor,
+          size: product.size,
+          quantity: safeWeight,
+          maxStock: product.stock,
+          unitPrice: product.salePrice,
+          unitCurrency: product.saleCurrency,
+          unitCost: product.costPrice,
+          costCurrency: product.costCurrency,
+          unitType: 'weight',
+          isWeightItem: true,
+          weightGrams: addedGrams,
+        };
+        setSelectedCartIndex(prev.length);
+        return [...prev, nextItem];
+      });
+      playScanSuccess(settings.soundEnabled);
+    },
+    [settings.soundEnabled]
+  );
+
   const addProductToCart = useCallback(
     (product: Product) => {
+      if (product.unitType === 'weight') {
+        addWeightedItemToCart(product, 1);
+        return;
+      }
       setCart((prev) => {
         const idx = prev.findIndex((c) => c.productId === product.id);
         if (idx >= 0) {
@@ -532,13 +599,15 @@ export default function App() {
           unitCurrency: product.saleCurrency,
           unitCost: product.costPrice,
           costCurrency: product.costCurrency,
+          unitType: 'piece',
+          isWeightItem: false,
         };
         setSelectedCartIndex(prev.length);
         return [...prev, nextItem];
       });
       playScanSuccess(settings.soundEnabled);
     },
-    [settings.soundEnabled]
+    [addWeightedItemToCart, settings.soundEnabled]
   );
 
   const handleBarcodeScanned = useCallback(
@@ -546,6 +615,47 @@ export default function App() {
       // If product modal is open, fill barcode directly into the product modal instead!
       if (productModalOpen) return;
 
+      // 1) Check EAN-13 variable-weight scale barcode first (prefix 20 + 5-digit PLU + 5-digit grams + check digit)
+      const parsedWeight = parseWeightBarcode(barcode);
+      if (parsedWeight) {
+        const weightMatch = products.find(
+          (p) =>
+            p.unitType === 'weight' &&
+            normalizePluCode(p.pluCode || '') === parsedWeight.pluCode
+        );
+        if (weightMatch) {
+          if (activeView !== 'pos') setActiveView('pos');
+          addWeightedItemToCart(weightMatch, parsedWeight.weightKg, barcode);
+          const dual = getDualPrices(
+            weightMatch.salePrice,
+            weightMatch.saleCurrency,
+            settings.exchangeRate,
+            settings.lbpRounding
+          );
+          const exactLbp = Math.round(dual.lbp * parsedWeight.weightKg);
+          showToast(
+            lang === 'ar'
+              ? `${weightMatch.name} — ${formatWeight(parsedWeight.weightKg, lang)} = ${formatLbp(exactLbp, 1, lang)}`
+              : `${weightMatch.name} — ${formatWeight(parsedWeight.weightKg, lang)} = ${formatLbp(exactLbp, 1, lang)}`,
+            'success'
+          );
+          return;
+        }
+        playScanError(settings.soundEnabled);
+        showToast(
+          lang === 'ar'
+            ? `لم يتم العثور على مادة موزونة برمز PLU ${parsedWeight.pluCode}`
+            : `No weight item found for PLU ${parsedWeight.pluCode}`,
+          'error',
+          {
+            label: lang === 'ar' ? 'إضافة مادة للميزان' : 'Add weight item',
+            onClick: () => openNewProductModal({ unitType: 'weight' }),
+          }
+        );
+        return;
+      }
+
+      // 2) Standard piece barcode lookup
       const match = products.find((p) => p.barcode && p.barcode === barcode);
       if (match) {
         if (activeView !== 'pos') setActiveView('pos');
@@ -570,7 +680,19 @@ export default function App() {
         );
       }
     },
-    [products, activeView, productModalOpen, addProductToCart, settings.soundEnabled, showToast, openNewProductModal, lang]
+    [
+      products,
+      activeView,
+      productModalOpen,
+      addProductToCart,
+      addWeightedItemToCart,
+      settings.exchangeRate,
+      settings.lbpRounding,
+      settings.soundEnabled,
+      showToast,
+      openNewProductModal,
+      lang,
+    ]
   );
 
   // Global USB / Bluetooth Barcode Scanner listener (desktop mode only)
@@ -666,14 +788,15 @@ export default function App() {
           settings.exchangeRate,
           settings.lbpRounding
         );
+        const isWeight = item.isWeightItem || item.unitType === 'weight';
         const lineUsd = saleDual.usd * item.quantity;
-        const lineLbp = saleDual.lbp * item.quantity;
+        const lineLbp = Math.round(saleDual.lbp * item.quantity);
         const lineProfit = item.unitCost > 0 ? (saleDual.usd - costDual.usd) * item.quantity : 0;
 
         totalUsd += lineUsd;
         totalLbp += lineLbp;
         profitUsd += lineProfit;
-        itemCount += item.quantity;
+        itemCount += isWeight ? 1 : item.quantity;
 
         return {
           productId: item.productId,
@@ -687,6 +810,9 @@ export default function App() {
           lineTotalUsd: lineUsd,
           lineTotalLbp: lineLbp,
           lineProfitUsd: lineProfit,
+          unitType: item.unitType,
+          isWeightItem: isWeight,
+          weightGrams: isWeight ? Math.round(item.quantity * 1000) : undefined,
         };
       });
 
@@ -902,6 +1028,41 @@ export default function App() {
     [products]
   );
 
+  const existingPlus = useMemo(
+    () =>
+      new Set(
+        products
+          .filter((p) => p.unitType === 'weight' && p.pluCode)
+          .map((p) => normalizePluCode(p.pluCode || ''))
+      ),
+    [products]
+  );
+
+  const handleConvertToWeight = useCallback(
+    async (product: Product): Promise<Product> => {
+      const nextPlu = product.pluCode
+        ? normalizePluCode(product.pluCode)
+        : generateUniquePlu(existingPlus);
+      const next: Product = {
+        ...product,
+        unitType: 'weight',
+        pluCode: nextPlu,
+        barcodeStatus: 'verified',
+        updatedAt: Date.now(),
+      };
+      await saveProduct(next);
+      setProducts((prev) => prev.map((p) => (p.id === next.id ? next : p)));
+      showToast(
+        lang === 'ar'
+          ? `تم تحويل «${next.name}» إلى الميزان (PLU ${nextPlu})`
+          : `Converted "${next.name}" to scale (PLU ${nextPlu})`,
+        'success'
+      );
+      return next;
+    },
+    [existingPlus, showToast, lang]
+  );
+
   const handleSaveProductBarcode = useCallback(
     async (product: Product, newBarcode: string) => {
       const next: Product = {
@@ -1038,7 +1199,39 @@ export default function App() {
               setLabelTargetProductId(product.id);
               setActiveView('labels');
             }}
+            onWeighProduct={(product) => {
+              setScaleTargetProductId(product.id);
+              setActiveView('scale');
+            }}
             onExportExcel={handleExportExcel}
+          />
+        )}
+
+        {activeView === 'scale' && (
+          <ScaleView
+            products={products}
+            settings={settings}
+            preselectedProductId={scaleTargetProductId}
+            onAddNewWeightProduct={() => openNewProductModal({ unitType: 'weight' })}
+            onConvertToWeight={handleConvertToWeight}
+            onAddWeightedItemToCart={(product, weightKg, labelBarcode) => {
+              addWeightedItemToCart(product, weightKg, labelBarcode);
+              setActiveView('pos');
+              showToast(
+                lang === 'ar'
+                  ? `تمت إضافة «${product.name}» (${formatWeight(weightKg, lang)}) إلى الكاشير`
+                  : `Added "${product.name}" (${formatWeight(weightKg, lang)}) to POS`,
+                'success'
+              );
+            }}
+            onEditProduct={(product) => {
+              setEditingProduct(product);
+              setProductPrefill(null);
+              setModalOpenVision(false);
+              setModalPendingScan(null);
+              setModalInitialUnitType('weight');
+              setProductModalOpen(true);
+            }}
           />
         )}
 
@@ -1094,9 +1287,11 @@ export default function App() {
         isOpen={productModalOpen}
         editingProduct={editingProduct}
         existingBarcodes={existingBarcodes}
+        existingPlus={existingPlus}
         prefill={productPrefill}
         initialPendingScan={modalPendingScan}
         initialOpenVision={modalOpenVision}
+        initialUnitType={modalInitialUnitType}
         settings={settings}
         isOnline={isOnline}
         onClose={() => {
@@ -1105,6 +1300,7 @@ export default function App() {
           setProductPrefill(null);
           setModalPendingScan(null);
           setModalOpenVision(false);
+          setModalInitialUnitType('piece');
         }}
         onSave={handleSaveProduct}
         onSavePendingScan={handleSavePendingScan}

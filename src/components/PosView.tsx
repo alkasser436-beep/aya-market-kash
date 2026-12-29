@@ -18,6 +18,7 @@ import {
   toLbp,
   toUsd,
 } from '../utils/currency';
+import { formatWeight, normalizePluCode, parseWeightBarcode, roundQty3 } from '../utils/barcode';
 
 interface PosViewProps {
   products: Product[];
@@ -87,6 +88,7 @@ export const PosView: React.FC<PosViewProps> = ({
         p.flavor.toLowerCase().includes(q) ||
         p.size.toLowerCase().includes(q) ||
         p.barcode.toLowerCase().includes(q) ||
+        (p.pluCode || '').toLowerCase().includes(q) ||
         p.category.toLowerCase().includes(q)
       );
     });
@@ -106,7 +108,7 @@ export const PosView: React.FC<PosViewProps> = ({
       );
       totalUsd += dual.usd * item.quantity;
       totalLbp += dual.lbp * item.quantity;
-      itemCount += item.quantity;
+      itemCount += item.isWeightItem || item.unitType === 'weight' ? 1 : item.quantity;
     }
     return {
       totalUsd,
@@ -180,13 +182,15 @@ export const PosView: React.FC<PosViewProps> = ({
         if (selectedCartIndex !== null && cart[selectedCartIndex]) {
           e.preventDefault();
           const item = cart[selectedCartIndex];
-          onUpdateCartQty(item.productId, item.quantity + 1);
+          const step = item.isWeightItem || item.unitType === 'weight' ? 0.1 : 1;
+          onUpdateCartQty(item.productId, roundQty3(item.quantity + step));
         }
       } else if (e.key === '-') {
         if (selectedCartIndex !== null && cart[selectedCartIndex]) {
           e.preventDefault();
           const item = cart[selectedCartIndex];
-          onUpdateCartQty(item.productId, item.quantity - 1);
+          const step = item.isWeightItem || item.unitType === 'weight' ? 0.1 : 1;
+          onUpdateCartQty(item.productId, roundQty3(item.quantity - step));
         }
       }
     };
@@ -199,6 +203,12 @@ export const PosView: React.FC<PosViewProps> = ({
     e.preventDefault();
     const q = searchQuery.trim();
     if (!q) return;
+
+    if (parseWeightBarcode(q)) {
+      onBarcodeSubmit(q);
+      setSearchQuery('');
+      return;
+    }
 
     const byBarcode = products.find((p) => p.barcode && p.barcode === q);
     if (byBarcode) {
@@ -319,6 +329,7 @@ export const PosView: React.FC<PosViewProps> = ({
                 const outOfStock = product.stock <= 0;
                 const lowStock = !outOfStock && product.stock < settings.lowStockThreshold;
                 const inCartQty = cart.find((c) => c.productId === product.id)?.quantity || 0;
+                const isWeight = product.unitType === 'weight';
 
                 return (
                   <button
@@ -337,15 +348,17 @@ export const PosView: React.FC<PosViewProps> = ({
                           {product.name}
                         </h3>
                         {inCartQty > 0 && (
-                          <span className="font-mono text-xs font-bold text-teal-700 dark:text-teal-300 tabular-nums shrink-0">
-                            ×{inCartQty}
+                          <span className="font-mono text-xs font-bold text-teal-700 dark:text-teal-300 tabular-nums shrink-0 whitespace-nowrap">
+                            {isWeight ? formatWeight(inCartQty, lang) : `×${inCartQty}`}
                           </span>
                         )}
                       </div>
 
                       <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 truncate">
-                        {[product.flavor, product.size].filter(Boolean).join(' · ') ||
-                          localizeCategory(product.category, lang)}
+                        {isWeight
+                          ? `PLU ${normalizePluCode(product.pluCode || '00101')} · ${t.unitWeight}`
+                          : [product.flavor, product.size].filter(Boolean).join(' · ') ||
+                            localizeCategory(product.category, lang)}
                       </p>
                     </div>
 
@@ -356,6 +369,11 @@ export const PosView: React.FC<PosViewProps> = ({
                           dir="ltr"
                         >
                           {formatUsd(dual.usd)}
+                          {isWeight && (
+                            <span className="text-[10px] font-normal text-slate-500 ms-0.5">
+                              {t.perKgShort}
+                            </span>
+                          )}
                         </span>
                         <span
                           className={`text-[11px] font-medium tabular-nums whitespace-nowrap ${
@@ -366,11 +384,14 @@ export const PosView: React.FC<PosViewProps> = ({
                               : 'text-slate-500 dark:text-slate-400'
                           }`}
                         >
-                          {outOfStock ? t.outOfStock : `${t.available} ${product.stock}`}
+                          {outOfStock
+                            ? t.outOfStock
+                            : `${t.available} ${isWeight ? formatWeight(product.stock, lang) : product.stock}`}
                         </span>
                       </div>
                       <div className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                         {formatLbp(dual.lbp, settings.lbpRounding, lang)}
+                        {isWeight ? t.perKgShort : ''}
                       </div>
                     </div>
                   </button>
@@ -454,8 +475,10 @@ export const PosView: React.FC<PosViewProps> = ({
                 settings.lbpRounding
               );
               const lineUsd = dual.usd * item.quantity;
-              const lineLbp = dual.lbp * item.quantity;
+              const lineLbp = Math.round(dual.lbp * item.quantity);
               const isSelected = selectedCartIndex === idx;
+              const isWeight = item.isWeightItem || item.unitType === 'weight';
+              const qtyStep = isWeight ? 0.1 : 1;
 
               return (
                 <div
@@ -481,12 +504,14 @@ export const PosView: React.FC<PosViewProps> = ({
                     </div>
 
                     <div className="mt-0.5 flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-                      <span className="truncate">
-                        {[item.flavor, item.size].filter(Boolean).join(' · ') ||
-                          (lang === 'ar' ? 'وحدة' : 'Unit')}
+                      <span className="truncate tabular-nums">
+                        {isWeight
+                          ? `${formatLbp(dual.lbp, 1, lang)}${t.perKgShort} × ${formatWeight(item.quantity, lang)}`
+                          : [item.flavor, item.size].filter(Boolean).join(' · ') ||
+                            (lang === 'ar' ? 'وحدة' : 'Unit')}
                       </span>
                       <span className="font-mono text-[11px] tabular-nums shrink-0">
-                        {formatLbp(lineLbp, settings.lbpRounding, lang)}
+                        {formatLbp(lineLbp, 1, lang)}
                       </span>
                     </div>
 
@@ -496,7 +521,7 @@ export const PosView: React.FC<PosViewProps> = ({
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            onUpdateCartQty(item.productId, item.quantity - 1);
+                            onUpdateCartQty(item.productId, roundQty3(item.quantity - qtyStep));
                           }}
                           className="rounded p-1 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                           aria-label="Decrease quantity"
@@ -505,21 +530,35 @@ export const PosView: React.FC<PosViewProps> = ({
                         </button>
                         <input
                           type="number"
-                          min="1"
-                          value={item.quantity}
+                          min={isWeight ? '0.001' : '1'}
+                          step={isWeight ? '0.01' : '1'}
+                          value={isWeight ? Number(item.quantity.toFixed(3)) : item.quantity}
                           onClick={(e) => e.stopPropagation()}
                           onChange={(e) => {
-                            const val = Math.max(1, parseInt(e.target.value, 10) || 1);
-                            onUpdateCartQty(item.productId, val);
+                            const raw = Number(e.target.value);
+                            if (isWeight) {
+                              if (Number.isFinite(raw) && raw > 0) {
+                                onUpdateCartQty(item.productId, roundQty3(raw));
+                              }
+                            } else {
+                              const val = Math.max(1, parseInt(e.target.value, 10) || 1);
+                              onUpdateCartQty(item.productId, val);
+                            }
                           }}
-                          className="w-10 text-center bg-transparent font-mono text-xs font-semibold text-slate-900 dark:text-slate-100 outline-none tabular-nums"
+                          className={`${isWeight ? 'w-16' : 'w-10'} text-center bg-transparent font-mono text-xs font-semibold text-slate-900 dark:text-slate-100 outline-none tabular-nums`}
                           aria-label={t.qtyLabel}
+                          dir="ltr"
                         />
+                        {isWeight && (
+                          <span className="text-[10px] font-semibold text-slate-500 pe-1">
+                            {t.kgUnit}
+                          </span>
+                        )}
                         <button
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            onUpdateCartQty(item.productId, item.quantity + 1);
+                            onUpdateCartQty(item.productId, roundQty3(item.quantity + qtyStep));
                           }}
                           className="rounded p-1 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                           aria-label="Increase quantity"
