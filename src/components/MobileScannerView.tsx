@@ -488,7 +488,7 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
       };
 
       const controller = new AbortController();
-      const timeoutId = window.setTimeout(() => controller.abort(), 10000);
+      const timeoutId = window.setTimeout(() => controller.abort(), 25000);
 
       try {
         const res = await fetch(apiUrl('/api/sync/products', serverUrl), {
@@ -556,7 +556,7 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
 
       setAnalyzing(true);
       const controller = new AbortController();
-      const timeoutId = window.setTimeout(() => controller.abort(), 12000);
+      const timeoutId = window.setTimeout(() => controller.abort(), 25000);
 
       try {
         const [localBarcode, visionPayload] = await Promise.all([
