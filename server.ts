@@ -225,6 +225,8 @@ interface SyncClient {
 
 interface SyncRoom {
   clients: Map<string, SyncClient>;
+  lastHttpDesktop: number;
+  lastHttpMobile: number;
   pendingProducts: SyncProductPayload[];
   catalog: CatalogProductSummary[];
   seenEventIds: Set<string>;
@@ -234,6 +236,7 @@ interface SyncRoom {
 const syncRooms = new Map<string, SyncRoom>();
 const MAX_ROOMS = 500;
 const MAX_PENDING_PER_ROOM = 100;
+const HTTP_PRESENCE_TTL_MS = 12_000;
 
 function sanitizeRoomId(raw: unknown): string {
   if (typeof raw !== 'string') return '';
@@ -256,6 +259,8 @@ function getOrCreateRoom(roomId: string): SyncRoom {
     }
     room = {
       clients: new Map(),
+      lastHttpDesktop: 0,
+      lastHttpMobile: 0,
       pendingProducts: [],
       catalog: [],
       seenEventIds: new Set(),
@@ -273,6 +278,13 @@ function getRoomPresence(room: SyncRoom) {
   for (const client of room.clients.values()) {
     if (client.role === 'desktop') desktopCount += 1;
     else mobileCount += 1;
+  }
+  const now = Date.now();
+  if (desktopCount === 0 && now - room.lastHttpDesktop < HTTP_PRESENCE_TTL_MS) {
+    desktopCount = 1;
+  }
+  if (mobileCount === 0 && now - room.lastHttpMobile < HTTP_PRESENCE_TTL_MS) {
+    mobileCount = 1;
   }
   return { desktopCount, mobileCount };
 }
@@ -386,6 +398,26 @@ app.get('/api/sync/status', (req, res) => {
     roomId,
     ...presence,
     pendingCount: room.pendingProducts.length,
+  });
+});
+
+app.get('/api/sync/poll', (req, res) => {
+  const roomId = sanitizeRoomId(req.query.room);
+  const role: 'desktop' | 'mobile' = req.query.role === 'mobile' ? 'mobile' : 'desktop';
+  if (roomId.length < 4) {
+    res.status(400).json({ error: 'رمز الربط غير صالح.' });
+    return;
+  }
+  const room = getOrCreateRoom(roomId);
+  if (role === 'desktop') room.lastHttpDesktop = Date.now();
+  else room.lastHttpMobile = Date.now();
+  const presence = getRoomPresence(room);
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    roomId,
+    presence,
+    pendingProducts: role === 'desktop' ? room.pendingProducts : [],
+    catalog: role === 'mobile' ? room.catalog : [],
   });
 });
 

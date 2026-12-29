@@ -416,7 +416,42 @@ export default function App() {
       }
     });
 
+    const pollOnce = () => {
+      void fetch(`/api/sync/poll?room=${encodeURIComponent(roomId)}&role=desktop`, {
+        cache: 'no-store',
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then(
+          (
+            data: {
+              presence?: SyncPresence;
+              pendingProducts?: SyncProductPayload[];
+            } | null
+          ) => {
+            if (!data) return;
+            setSyncConnected(true);
+            if (data.presence) setSyncPresence(data.presence);
+            const pending = Array.isArray(data.pendingProducts) ? data.pendingProducts : [];
+            if (pending.length > 0) {
+              void (async () => {
+                const ids: string[] = [];
+                for (const p of pending) {
+                  await ingestMobileProduct(p);
+                  ids.push(p.clientEventId);
+                }
+                ackIds(ids);
+              })();
+            }
+          }
+        )
+        .catch(() => {});
+    };
+
+    pollOnce();
+    const pollTimer = window.setInterval(pollOnce, 3000);
+
     return () => {
+      window.clearInterval(pollTimer);
       es.close();
       setSyncConnected(false);
     };

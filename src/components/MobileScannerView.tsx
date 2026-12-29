@@ -144,16 +144,30 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
   const t = STRINGS[language];
   const isRtl = language === 'ar';
 
-  const [roomId, setRoomId] = useState(initialRoomId.toUpperCase());
+  const [roomId, setRoomId] = useState(() => {
+    const cleanInitial = initialRoomId.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    try {
+      const hasUrlRoom = new URLSearchParams(window.location.search).get('room');
+      if (hasUrlRoom && cleanInitial.length >= 4) {
+        localStorage.setItem('raseed_mobile_room', cleanInitial);
+        return cleanInitial;
+      }
+      const saved = (localStorage.getItem('raseed_mobile_room') || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+      if (saved.length >= 4) return saved;
+    } catch {
+      // Ignore storage errors
+    }
+    return cleanInitial;
+  });
   const [editingRoom, setEditingRoom] = useState(false);
-  const [roomDraft, setRoomDraft] = useState(initialRoomId.toUpperCase());
+  const [roomDraft, setRoomDraft] = useState(roomId);
   const [presence, setPresence] = useState<SyncPresence>({ desktopCount: 0, mobileCount: 1 });
   const [connected, setConnected] = useState(false);
   const [isOnline, setIsOnline] = useState(
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
   const [catalog, setCatalog] = useState<CatalogProductSummary[]>(() =>
-    loadCachedCatalog(initialRoomId.toUpperCase())
+    loadCachedCatalog(roomId)
   );
 
   // Camera & analysis state
@@ -342,7 +356,35 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
       }
     });
 
+    const pollOnce = () => {
+      void fetch(`/api/sync/poll?room=${encodeURIComponent(roomId)}&role=mobile`, {
+        cache: 'no-store',
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then(
+          (
+            data: {
+              presence?: SyncPresence;
+              catalog?: CatalogProductSummary[];
+            } | null
+          ) => {
+            if (!data) return;
+            setConnected(true);
+            if (data.presence) setPresence(data.presence);
+            if (Array.isArray(data.catalog)) {
+              setCatalog(data.catalog);
+              saveCachedCatalog(roomId, data.catalog);
+            }
+          }
+        )
+        .catch(() => {});
+    };
+
+    pollOnce();
+    const pollTimer = window.setInterval(pollOnce, 3000);
+
     return () => {
+      window.clearInterval(pollTimer);
       es.close();
       setConnected(false);
     };
@@ -703,7 +745,15 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
                 onSubmit={(e) => {
                   e.preventDefault();
                   const clean = roomDraft.toUpperCase().replace(/[^A-Z0-9]/g, '');
-                  if (clean.length >= 4) setRoomId(clean);
+                  if (clean.length >= 4) {
+                    setRoomId(clean);
+                    try {
+                      localStorage.setItem('raseed_mobile_room', clean);
+                      window.history.replaceState({}, '', `/?mode=mobile&room=${encodeURIComponent(clean)}`);
+                    } catch {
+                      // Ignore
+                    }
+                  }
                   setEditingRoom(false);
                 }}
                 className="flex items-center gap-1"
