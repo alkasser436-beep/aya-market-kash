@@ -16,6 +16,48 @@ declare global {
 }
 
 /**
+ * Fast local barcode decoding from an existing canvas/video frame.
+ * Used by the mobile camera auto-capture loop.
+ */
+export async function detectBarcodeFromCanvas(
+  canvas: HTMLCanvasElement,
+  useZxingFallback: boolean = true
+): Promise<string> {
+  try {
+    if (typeof window !== 'undefined' && typeof window.BarcodeDetector === 'function') {
+      try {
+        const detector = new window.BarcodeDetector({
+          formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'code_39', 'itf'],
+        });
+        const results = await detector.detect(canvas);
+        const found = results.find((r) => r.rawValue && r.rawValue.trim().length >= 6);
+        if (found?.rawValue) {
+          return found.rawValue.trim().replace(/\s+/g, '');
+        }
+      } catch {
+        // Fall through to ZXing if enabled
+      }
+    }
+
+    if (useZxingFallback) {
+      const reader = new BrowserMultiFormatReader();
+      try {
+        const result = reader.decodeFromCanvas(canvas);
+        const text = result?.getText?.()?.trim() || '';
+        if (text.length >= 6) {
+          return text.replace(/\s+/g, '');
+        }
+      } catch {
+        // No barcode in this frame
+      }
+    }
+  } catch {
+    // Ignore errors
+  }
+  return '';
+}
+
+/**
  * Fast local barcode decoding using native BarcodeDetector API with @zxing/browser fallback.
  * Runs fully offline inside the browser in parallel with Gemini Vision.
  */

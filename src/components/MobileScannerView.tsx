@@ -29,7 +29,11 @@ import { STRINGS } from '../i18n/translations';
 import { apiUrl, getApiBase, isNativePlatform, setApiBase } from '../utils/apiBase';
 import { generateUniqueBarcode } from '../utils/barcode';
 import { formatLbp, formatUsd, getDualPrices } from '../utils/currency';
-import { detectBarcodeLocally, findCatalogMatch } from '../utils/localBarcode';
+import {
+  detectBarcodeFromCanvas,
+  detectBarcodeLocally,
+  findCatalogMatch,
+} from '../utils/localBarcode';
 import { playScanError, playScanSuccess } from '../utils/sound';
 import { BarcodeSvg } from './BarcodeSvg';
 
@@ -176,6 +180,10 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
 
   // Camera & analysis state
   const [cameraActive, setCameraActive] = useState(false);
+  const [autoCapture, setAutoCapture] = useState(true);
+  const [autoProgress, setAutoProgress] = useState(0);
+  const [autoStatus, setAutoStatus] = useState<'scanning' | 'holding' | 'detected'>('scanning');
+  const [showFlavorField, setShowFlavorField] = useState(false);
   const [cameraError, setCameraError] = useState('');
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
@@ -215,6 +223,10 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
   const stockInputRef = useRef<HTMLInputElement>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
+  const autoCapturingRef = useRef(false);
+  const prevFrameRef = useRef<Uint8Array | null>(null);
+  const steadyTicksRef = useRef(0);
+  const scanTickRef = useRef(0);
 
   const stopCamera = useCallback(() => {
     if (streamRef.current) {
@@ -222,6 +234,10 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
       streamRef.current = null;
     }
     setCameraActive(false);
+    setAutoProgress(0);
+    setAutoStatus('scanning');
+    prevFrameRef.current = null;
+    steadyTicksRef.current = 0;
   }, []);
 
   const startCamera = useCallback(async () => {
@@ -423,76 +439,86 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
     []
   );
 
-  const analyzeImage = async (dataUrl: string, mimeType: string) => {
-    setAnalyzing(true);
-    setVisionError('');
-    setVisionNote('');
-    setMatchedProduct(null);
-    setMatchType(null);
-    setNameUnclear(false);
+  const analyzeImage = useCallback(
+    async (dataUrl: string, mimeType: string, preDetectedBarcode?: string) => {
+      setAnalyzing(true);
+      setVisionError('');
+      setVisionNote('');
+      setMatchedProduct(null);
+      setMatchType(null);
+      setNameUnclear(false);
 
-    try {
-      // Run fast local barcode decode in parallel with Gemini Vision back-of-pack extraction
-      const [localBarcode, visionPayload] = await Promise.all([
-        detectBarcodeLocally(dataUrl),
-        fetch(apiUrl('/api/vision/scan-product', serverUrl), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ imageBase64: dataUrl, mimeType }),
-        })
-          .then(async (res) => {
-            const json = (await res.json()) as Partial<VisionProductResult> & { error?: string };
-            return { ok: res.ok, json };
+      try {
+        // Run fast local barcode decode (if not already read live) in parallel with Gemini Vision
+        const [localBarcode, visionPayload] = await Promise.all([
+          preDetectedBarcode
+            ? Promise.resolve(preDetectedBarcode)
+            : detectBarcodeLocally(dataUrl),
+          fetch(apiUrl('/api/vision/scan-product', serverUrl), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ imageBase64: dataUrl, mimeType }),
           })
-          .catch(() => ({ ok: false, json: { error: '' } as Partial<VisionProductResult> & { error?: string } })),
-      ]);
+            .then(async (res) => {
+              const json = (await res.json()) as Partial<VisionProductResult> & { error?: string };
+              return { ok: res.ok, json };
+            })
+            .catch(() => ({
+              ok: false,
+              json: { error: '' } as Partial<VisionProductResult> & { error?: string },
+            })),
+        ]);
 
-      const vData = visionPayload.ok ? visionPayload.json : {};
-      const resolvedBarcode = (localBarcode || vData.barcode || '').trim().replace(/\s+/g, '');
-      const resolvedName = (vData.name || '').trim();
-      const resolvedFlavor = (vData.flavor || '').trim();
-      const resolvedSize = (vData.size || '').trim();
-      const resolvedDetails = (vData.details || vData.notes || '').trim();
-      const resolvedCategory = vData.category || 'أخرى';
+        const vData = visionPayload.ok ? visionPayload.json : {};
+        const resolvedBarcode = (preDetectedBarcode || localBarcode || vData.barcode || '')
+          .trim()
+          .replace(/\s+/g, '');
+        const resolvedName = (vData.name || '').trim();
+        const resolvedFlavor = (vData.flavor || '').trim();
+        const resolvedSize = (vData.size || '').trim();
+        const resolvedDetails = (vData.details || vData.notes || '').trim();
+        const resolvedCategory = vData.category || 'أخرى';
 
-      // Match against synced desktop catalog (barcode first, then name+flavor+size)
-      const catalogHit = findCatalogMatch(catalog, {
-        barcode: resolvedBarcode,
-        name: resolvedName,
-        flavor: resolvedFlavor,
-        size: resolvedSize,
-      });
+        // Match against synced desktop catalog (barcode first, then name+size+optional flavor)
+        const catalogHit = findCatalogMatch(catalog, {
+          barcode: resolvedBarcode,
+          name: resolvedName,
+          flavor: resolvedFlavor,
+          size: resolvedSize,
+        });
 
-      if (catalogHit) {
-        applyCatalogMatch(catalogHit);
-        if (resolvedDetails) setDetails(resolvedDetails);
-        setVisionNote(
-          language === 'ar'
-            ? catalogHit.matchType === 'barcode'
-              ? 'تم العثور على هذه المادة مسبقاً عبر الباركود.'
-              : 'تم العثور على مادة مطابقة بالاسم والنكهة والحجم.'
-            : catalogHit.matchType === 'barcode'
-            ? 'Matched existing product by barcode.'
-            : 'Matched existing product by name, flavor & size.'
-        );
-        playScanSuccess(true);
-        window.setTimeout(() => {
-          formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-          stockInputRef.current?.focus();
-          stockInputRef.current?.select();
-        }, 120);
-        return;
-      }
+        if (catalogHit) {
+          applyCatalogMatch(catalogHit);
+          if (resolvedDetails) setDetails(resolvedDetails);
+          setShowFlavorField(Boolean(catalogHit.match.flavor));
+          setVisionNote(
+            language === 'ar'
+              ? catalogHit.matchType === 'barcode'
+                ? 'تم العثور على هذه المادة مسبقاً عبر الباركود.'
+                : 'تم العثور على مادة مطابقة بالاسم والوزن.'
+              : catalogHit.matchType === 'barcode'
+              ? 'Matched existing product by barcode.'
+              : 'Matched existing product by name & weight.'
+          );
+          playScanSuccess(true);
+          window.setTimeout(() => {
+            formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            stockInputRef.current?.focus();
+            stockInputRef.current?.select();
+          }, 120);
+          return;
+        }
 
-      // New product path
-      setName(resolvedName);
-      setFlavor(resolvedFlavor);
-      setSize(resolvedSize);
-      setDetails(resolvedDetails);
-      setCategory(resolvedCategory);
-      setBarcode(resolvedBarcode);
-      setBarcodeStatus(resolvedBarcode ? 'verified' : 'pending_barcode');
-      setNameUnclear(!resolvedName);
+        // New product path
+        setName(resolvedName);
+        setFlavor(resolvedFlavor);
+        setShowFlavorField(Boolean(resolvedFlavor));
+        setSize(resolvedSize);
+        setDetails(resolvedDetails);
+        setCategory(resolvedCategory);
+        setBarcode(resolvedBarcode);
+        setBarcodeStatus(resolvedBarcode ? 'verified' : 'pending_barcode');
+        setNameUnclear(!resolvedName);
 
       if (!visionPayload.ok && !localBarcode) {
         setVisionError(
@@ -531,7 +557,9 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
     } finally {
       setAnalyzing(false);
     }
-  };
+  },
+  [serverUrl, catalog, applyCatalogMatch, language]
+  );
 
   // Live barcode match check if user edits barcode manually
   useEffect(() => {
@@ -542,23 +570,141 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
     }
   }, [barcode, catalog, matchedProduct, applyCatalogMatch]);
 
-  const captureSnapshot = async () => {
-    const video = videoRef.current;
-    if (!video) return;
-    const vw = video.videoWidth || 1024;
-    const vh = video.videoHeight || 768;
-    const scale = Math.min(1, 1100 / Math.max(vw, vh));
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.round(vw * scale);
-    canvas.height = Math.round(vh * scale);
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.86);
-    stopCamera();
-    setPreviewUrl(dataUrl);
-    await analyzeImage(dataUrl, 'image/jpeg');
-  };
+  const captureSnapshot = useCallback(
+    async (preDetectedBarcode?: string) => {
+      const video = videoRef.current;
+      if (!video || autoCapturingRef.current) return;
+      autoCapturingRef.current = true;
+      try {
+        const vw = video.videoWidth || 1024;
+        const vh = video.videoHeight || 768;
+        const scale = Math.min(1, 1100 / Math.max(vw, vh));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(vw * scale);
+        canvas.height = Math.round(vh * scale);
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.86);
+        stopCamera();
+        setPreviewUrl(dataUrl);
+        await analyzeImage(dataUrl, 'image/jpeg', preDetectedBarcode);
+      } finally {
+        autoCapturingRef.current = false;
+      }
+    },
+    [stopCamera, analyzeImage]
+  );
+
+  // Live Auto-Capture Loop: instant barcode lock OR steady-frame auto-shutter
+  useEffect(() => {
+    if (!cameraActive || !autoCapture) {
+      setAutoProgress(0);
+      setAutoStatus('scanning');
+      prevFrameRef.current = null;
+      steadyTicksRef.current = 0;
+      return;
+    }
+
+    let cancelled = false;
+    let busy = false;
+    const sampleCanvas = document.createElement('canvas');
+    sampleCanvas.width = 48;
+    sampleCanvas.height = 36;
+    const sampleCtx = sampleCanvas.getContext('2d', { willReadFrequently: true });
+
+    const detectCanvas = document.createElement('canvas');
+    const detectCtx = detectCanvas.getContext('2d');
+
+    const interval = window.setInterval(() => {
+      if (cancelled || busy || autoCapturingRef.current) return;
+      const video = videoRef.current;
+      if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
+
+      busy = true;
+      scanTickRef.current += 1;
+
+      void (async () => {
+        try {
+          // 1. Check live frame for barcode (native BarcodeDetector every tick, ZXing every 2nd tick)
+          const dScale = Math.min(1, 720 / Math.max(video.videoWidth, video.videoHeight));
+          detectCanvas.width = Math.round(video.videoWidth * dScale);
+          detectCanvas.height = Math.round(video.videoHeight * dScale);
+          if (detectCtx) {
+            detectCtx.drawImage(video, 0, 0, detectCanvas.width, detectCanvas.height);
+            const liveBarcode = await detectBarcodeFromCanvas(
+              detectCanvas,
+              scanTickRef.current % 2 === 0
+            );
+            if (!cancelled && liveBarcode) {
+              setAutoStatus('detected');
+              setAutoProgress(100);
+              playScanSuccess(true);
+              await captureSnapshot(liveBarcode);
+              return;
+            }
+          }
+
+          // 2. Steady-frame auto-capture when aimed at a package (even without visible barcode)
+          if (sampleCtx) {
+            sampleCtx.drawImage(video, 0, 0, 48, 36);
+            const data = sampleCtx.getImageData(0, 0, 48, 36).data;
+            const total = 48 * 36;
+            const gray = new Uint8Array(total);
+            let sum = 0;
+            for (let i = 0; i < total; i++) {
+              const g = Math.round(
+                data[i * 4] * 0.299 + data[i * 4 + 1] * 0.587 + data[i * 4 + 2] * 0.114
+              );
+              gray[i] = g;
+              sum += g;
+            }
+            const mean = sum / total;
+            let variance = 0;
+            for (let i = 0; i < total; i++) {
+              const d = gray[i] - mean;
+              variance += d * d;
+            }
+            const stdDev = Math.sqrt(variance / total);
+
+            let diff = 99;
+            if (prevFrameRef.current) {
+              let diffSum = 0;
+              for (let i = 0; i < total; i++) {
+                diffSum += Math.abs(gray[i] - prevFrameRef.current[i]);
+              }
+              diff = diffSum / total;
+            }
+            prevFrameRef.current = gray;
+
+            // Require lit frame with real visual detail held steady
+            if (mean > 28 && stdDev > 18 && diff < 12) {
+              steadyTicksRef.current += 1;
+              const pct = Math.min(100, Math.round((steadyTicksRef.current / 5) * 100));
+              setAutoStatus('holding');
+              setAutoProgress(pct);
+              if (steadyTicksRef.current >= 5 && !cancelled) {
+                setAutoStatus('detected');
+                await captureSnapshot();
+                return;
+              }
+            } else {
+              steadyTicksRef.current = 0;
+              setAutoStatus('scanning');
+              setAutoProgress(0);
+            }
+          }
+        } finally {
+          busy = false;
+        }
+      })();
+    }, 360);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+    };
+  }, [cameraActive, autoCapture, captureSnapshot]);
 
   const handleFileChange = async (file: File) => {
     if (!file.type.startsWith('image/')) return;
@@ -588,6 +734,7 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
     setVisionError('');
     setSendError('');
     setNameUnclear(false);
+    setShowFlavorField(false);
     setMatchedProduct(null);
     setMatchType(null);
     setKeepPricing(true);
@@ -909,20 +1056,80 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
                   muted
                   className="h-full w-full object-cover"
                 />
+                {/* Subtle targeting frame */}
+                <div className="pointer-events-none absolute inset-6 rounded-xl border-2 border-dashed border-white/55" />
+
+                {/* Top auto-capture status bar */}
+                <div className="pointer-events-none absolute top-3 inset-x-3 flex justify-center">
+                  <span className="rounded-lg bg-black/65 px-3 py-1 text-[11px] font-semibold text-white backdrop-blur-sm">
+                    {!autoCapture
+                      ? language === 'ar'
+                        ? 'وضع يدوي — اضغط زر الالتقاط'
+                        : 'Manual mode — tap capture'
+                      : autoStatus === 'detected'
+                      ? language === 'ar'
+                        ? 'تم الرصد — جاري قراءة التفاصيل...'
+                        : 'Locked — reading details...'
+                      : autoStatus === 'holding'
+                      ? language === 'ar'
+                        ? 'ثبّت الهاتف لحظة — سيتم الالتقاط تلقائياً'
+                        : 'Hold steady — capturing automatically'
+                      : language === 'ar'
+                      ? 'وجّه الكاميرا على العبوة أو الباركود...'
+                      : 'Aim at product or barcode...'}
+                  </span>
+                </div>
+
+                {/* Bottom steady-lock progress line */}
+                {autoCapture && autoProgress > 0 && (
+                  <div className="pointer-events-none absolute bottom-0 inset-x-0 h-1.5 bg-black/40">
+                    <div
+                      className={`h-full bg-teal-400 transition-all duration-300 ${
+                        autoProgress >= 100
+                          ? 'w-full'
+                          : autoProgress >= 80
+                          ? 'w-4/5'
+                          : autoProgress >= 60
+                          ? 'w-3/5'
+                          : autoProgress >= 40
+                          ? 'w-2/5'
+                          : 'w-1/5'
+                      }`}
+                    />
+                  </div>
+                )}
               </div>
-              <div className="grid grid-cols-3 gap-2">
+
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={() => void captureSnapshot()}
-                  className="col-span-2 flex items-center justify-center gap-2 rounded-xl bg-teal-700 py-3.5 text-base font-bold text-white hover:bg-teal-800 active:scale-[0.98] transition-all cursor-pointer"
+                  className="flex-1 flex items-center justify-center gap-2 rounded-xl bg-teal-700 py-3.5 text-sm font-bold text-white hover:bg-teal-800 active:scale-[0.98] transition-all cursor-pointer"
                 >
-                  <Camera className="h-5 w-5" />
+                  <Camera className="h-4 w-4" />
                   <span>{t.captureBtn}</span>
                 </button>
                 <button
                   type="button"
+                  onClick={() => setAutoCapture((v) => !v)}
+                  className={`rounded-xl border px-3 py-3.5 text-xs font-bold whitespace-nowrap cursor-pointer ${
+                    autoCapture
+                      ? 'border-teal-600/50 bg-teal-50 dark:bg-teal-950/40 text-teal-800 dark:text-teal-300'
+                      : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-[#121A24] text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {autoCapture
+                    ? language === 'ar'
+                      ? 'تلقائي: مفعّل'
+                      : 'Auto: ON'
+                    : language === 'ar'
+                    ? 'يدوي'
+                    : 'Manual'}
+                </button>
+                <button
+                  type="button"
                   onClick={stopCamera}
-                  className="rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#121A24] py-3.5 text-sm font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+                  className="rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#121A24] px-3 py-3.5 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
                 >
                   {t.close}
                 </button>
@@ -1118,7 +1325,7 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
               </div>
             </div>
           ) : (
-            /* === NEW PRODUCT FLOW === */
+            /* === NEW PRODUCT FLOW: Barcode, Name & Weight first; Flavor strictly optional === */
             <div className="space-y-3 pb-3 border-b border-slate-100 dark:border-slate-800">
               <div>
                 <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">
@@ -1134,8 +1341,8 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
                   }}
                   placeholder={
                     language === 'ar'
-                      ? 'يُملأ تلقائياً بعد التصوير'
-                      : 'Auto-filled after scanning'
+                      ? 'مثال: علبة قهوة، سكر، أرز — يُملأ تلقائياً'
+                      : 'e.g. Coffee jar, sugar, rice — auto-filled'
                   }
                   className={`w-full rounded-xl px-3.5 py-2.5 text-sm font-semibold text-slate-900 dark:text-slate-100 outline-none transition-colors ${
                     nameUnclear
@@ -1151,31 +1358,21 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
                 )}
               </div>
 
-              <div className="grid grid-cols-2 gap-2.5">
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
-                    {t.flavorLabel}
-                  </label>
-                  <input
-                    type="text"
-                    value={flavor}
-                    onChange={(e) => setFlavor(e.target.value)}
-                    placeholder={language === 'ar' ? 'اختياري' : 'Optional'}
-                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 outline-none focus:border-teal-600"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
-                    {t.sizeLabel}
-                  </label>
-                  <input
-                    type="text"
-                    value={size}
-                    onChange={(e) => setSize(e.target.value)}
-                    placeholder={language === 'ar' ? 'اختياري' : 'Optional'}
-                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 outline-none focus:border-teal-600"
-                  />
-                </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                  {t.sizeLabel}
+                </label>
+                <input
+                  type="text"
+                  value={size}
+                  onChange={(e) => setSize(e.target.value)}
+                  placeholder={
+                    language === 'ar'
+                      ? 'مثال: 200غ، 500مل، 1كغ، 12 قطعة'
+                      : 'e.g. 200g, 500ml, 1kg, 12 pcs'
+                  }
+                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3.5 py-2.5 text-sm font-medium text-slate-900 dark:text-slate-100 outline-none focus:border-teal-600"
+                />
               </div>
 
               <div>
@@ -1188,12 +1385,35 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
                   onChange={(e) => setDetails(e.target.value)}
                   placeholder={
                     language === 'ar'
-                      ? 'المكونات، بلد المنشأ، ملاحظات العبوة...'
-                      : 'Origin, pack notes, ingredients...'
+                      ? 'نوع التحميص، بلد المنشأ، تفاصيل العبوة...'
+                      : 'Roast type, origin, pack notes...'
                   }
                   className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 outline-none focus:border-teal-600"
                 />
               </div>
+
+              {showFlavorField || flavor.trim() ? (
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                    {t.flavorLabel}
+                  </label>
+                  <input
+                    type="text"
+                    value={flavor}
+                    onChange={(e) => setFlavor(e.target.value)}
+                    placeholder={language === 'ar' ? 'اختياري (إن وجدت)' : 'Optional (if applicable)'}
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 outline-none focus:border-teal-600"
+                  />
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setShowFlavorField(true)}
+                  className="text-[11px] font-medium text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+                >
+                  {language === 'ar' ? '+ إضافة نكهة (اختياري)' : '+ Add flavor (optional)'}
+                </button>
+              )}
 
               <div>
                 <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
