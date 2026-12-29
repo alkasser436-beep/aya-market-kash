@@ -165,7 +165,11 @@ async function handleVisionScan(body) {
               ],
             },
           ],
-          generationConfig: { responseMimeType: 'application/json' },
+          generationConfig: {
+            responseMimeType: 'application/json',
+            maxOutputTokens: 180,
+            thinkingConfig: { thinkingBudget: 0 },
+          },
         }),
       }
     );

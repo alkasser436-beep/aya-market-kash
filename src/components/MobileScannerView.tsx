@@ -127,7 +127,7 @@ function compressImageDataUrl(
       const ctx = canvas.getContext('2d');
       if (ctx) {
         ctx.drawImage(img, 0, 0, width, height);
-        resolve({ base64: canvas.toDataURL('image/jpeg', 0.85), mimeType: 'image/jpeg' });
+        resolve({ base64: canvas.toDataURL('image/jpeg', 0.72), mimeType: 'image/jpeg' });
         return;
       }
       resolve({ base64: dataUrl, mimeType: 'image/jpeg' });
@@ -404,7 +404,7 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
     };
 
     pollOnce();
-    const pollTimer = window.setInterval(pollOnce, 3000);
+    const pollTimer = window.setInterval(pollOnce, 1500);
 
     return () => {
       window.clearInterval(pollTimer);
@@ -441,12 +441,38 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
 
   const analyzeImage = useCallback(
     async (dataUrl: string, mimeType: string, preDetectedBarcode?: string) => {
-      setAnalyzing(true);
       setVisionError('');
       setVisionNote('');
       setMatchedProduct(null);
       setMatchType(null);
       setNameUnclear(false);
+
+      // FAST PATH: If live camera already read a barcode that exists in Desktop catalog, match instantly (0ms wait)!
+      if (preDetectedBarcode) {
+        setBarcode(preDetectedBarcode);
+        setBarcodeStatus('verified');
+        const instantHit = findCatalogMatch(catalog, { barcode: preDetectedBarcode });
+        if (instantHit) {
+          applyCatalogMatch(instantHit);
+          setShowFlavorField(Boolean(instantHit.match.flavor));
+          setVisionNote(
+            language === 'ar'
+              ? 'تمت المطابقة فوراً عبر الباركود.'
+              : 'Matched instantly by barcode.'
+          );
+          playScanSuccess(true);
+          window.setTimeout(() => {
+            formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            stockInputRef.current?.focus();
+            stockInputRef.current?.select();
+          }, 60);
+          return;
+        }
+      }
+
+      setAnalyzing(true);
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 12000);
 
       try {
         // Run fast local barcode decode (if not already read live) in parallel with Gemini Vision
@@ -458,6 +484,7 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ imageBase64: dataUrl, mimeType }),
+            signal: controller.signal,
           })
             .then(async (res) => {
               const json = (await res.json()) as Partial<VisionProductResult> & { error?: string };
@@ -468,6 +495,7 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
               json: { error: '' } as Partial<VisionProductResult> & { error?: string },
             })),
         ]);
+        window.clearTimeout(timeoutId);
 
         const vData = visionPayload.ok ? visionPayload.json : {};
         const resolvedBarcode = (preDetectedBarcode || localBarcode || vData.barcode || '')
@@ -576,16 +604,16 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
       if (!video || autoCapturingRef.current) return;
       autoCapturingRef.current = true;
       try {
-        const vw = video.videoWidth || 1024;
-        const vh = video.videoHeight || 768;
-        const scale = Math.min(1, 1100 / Math.max(vw, vh));
+        const vw = video.videoWidth || 768;
+        const vh = video.videoHeight || 576;
+        const scale = Math.min(1, 768 / Math.max(vw, vh));
         const canvas = document.createElement('canvas');
         canvas.width = Math.round(vw * scale);
         canvas.height = Math.round(vh * scale);
         const ctx = canvas.getContext('2d');
         if (!ctx) return;
         ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.86);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
         stopCamera();
         setPreviewUrl(dataUrl);
         await analyzeImage(dataUrl, 'image/jpeg', preDetectedBarcode);
@@ -677,13 +705,13 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
             }
             prevFrameRef.current = gray;
 
-            // Require lit frame with real visual detail held steady
-            if (mean > 28 && stdDev > 18 && diff < 12) {
+            // Require lit frame with real visual detail held steady (~0.55s)
+            if (mean > 24 && stdDev > 16 && diff < 16) {
               steadyTicksRef.current += 1;
-              const pct = Math.min(100, Math.round((steadyTicksRef.current / 5) * 100));
+              const pct = Math.min(100, Math.round((steadyTicksRef.current / 3) * 100));
               setAutoStatus('holding');
               setAutoProgress(pct);
-              if (steadyTicksRef.current >= 5 && !cancelled) {
+              if (steadyTicksRef.current >= 3 && !cancelled) {
                 setAutoStatus('detected');
                 await captureSnapshot();
                 return;
@@ -698,7 +726,7 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
           busy = false;
         }
       })();
-    }, 360);
+    }, 180);
 
     return () => {
       cancelled = true;
@@ -711,7 +739,7 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
     stopCamera();
     const reader = new FileReader();
     reader.onload = async () => {
-      const { base64, mimeType } = await compressImageDataUrl(String(reader.result || ''), 1100);
+      const { base64, mimeType } = await compressImageDataUrl(String(reader.result || ''), 768);
       setPreviewUrl(base64);
       await analyzeImage(base64, mimeType);
     };

@@ -451,7 +451,7 @@ export default function App() {
     };
 
     pollOnce();
-    const pollTimer = window.setInterval(pollOnce, 3000);
+    const pollTimer = window.setInterval(pollOnce, 1500);
 
     return () => {
       window.clearInterval(pollTimer);
@@ -482,7 +482,7 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ room: roomId, catalog }),
       }).catch(() => {});
-    }, 250);
+    }, 100);
     return () => window.clearTimeout(timer);
   }, [loaded, isMobileMode, roomId, products]);
 

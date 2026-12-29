@@ -15,6 +15,33 @@ declare global {
   }
 }
 
+let cachedDetector: NativeBarcodeDetector | null | undefined;
+let cachedZxingReader: BrowserMultiFormatReader | null = null;
+
+function getNativeDetector(): NativeBarcodeDetector | null {
+  if (cachedDetector !== undefined) return cachedDetector;
+  if (typeof window !== 'undefined' && typeof window.BarcodeDetector === 'function') {
+    try {
+      cachedDetector = new window.BarcodeDetector({
+        formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'code_39', 'itf'],
+      });
+      return cachedDetector;
+    } catch {
+      cachedDetector = null;
+      return null;
+    }
+  }
+  cachedDetector = null;
+  return null;
+}
+
+function getZxingReader(): BrowserMultiFormatReader {
+  if (!cachedZxingReader) {
+    cachedZxingReader = new BrowserMultiFormatReader();
+  }
+  return cachedZxingReader;
+}
+
 /**
  * Fast local barcode decoding from an existing canvas/video frame.
  * Used by the mobile camera auto-capture loop.
@@ -24,11 +51,9 @@ export async function detectBarcodeFromCanvas(
   useZxingFallback: boolean = true
 ): Promise<string> {
   try {
-    if (typeof window !== 'undefined' && typeof window.BarcodeDetector === 'function') {
+    const detector = getNativeDetector();
+    if (detector) {
       try {
-        const detector = new window.BarcodeDetector({
-          formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'code_39', 'itf'],
-        });
         const results = await detector.detect(canvas);
         const found = results.find((r) => r.rawValue && r.rawValue.trim().length >= 6);
         if (found?.rawValue) {
@@ -40,9 +65,8 @@ export async function detectBarcodeFromCanvas(
     }
 
     if (useZxingFallback) {
-      const reader = new BrowserMultiFormatReader();
       try {
-        const result = reader.decodeFromCanvas(canvas);
+        const result = getZxingReader().decodeFromCanvas(canvas);
         const text = result?.getText?.()?.trim() || '';
         if (text.length >= 6) {
           return text.replace(/\s+/g, '');
@@ -72,11 +96,9 @@ export async function detectBarcodeLocally(imageDataUrl: string): Promise<string
     });
 
     // 1. Try native hardware-accelerated BarcodeDetector first (Chrome Android / Edge)
-    if (typeof window !== 'undefined' && typeof window.BarcodeDetector === 'function') {
+    const detector = getNativeDetector();
+    if (detector) {
       try {
-        const detector = new window.BarcodeDetector({
-          formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'code_39', 'itf'],
-        });
         const results = await detector.detect(img);
         const found = results.find((r) => r.rawValue && r.rawValue.trim().length >= 6);
         if (found?.rawValue) {
@@ -88,9 +110,8 @@ export async function detectBarcodeLocally(imageDataUrl: string): Promise<string
     }
 
     // 2. Fallback to @zxing/browser (works on iOS Safari, Firefox, Desktop Chrome)
-    const reader = new BrowserMultiFormatReader();
     try {
-      const result = await reader.decodeFromImageElement(img);
+      const result = await getZxingReader().decodeFromImageElement(img);
       const text = result?.getText?.()?.trim() || '';
       if (text.length >= 6) {
         return text.replace(/\s+/g, '');
