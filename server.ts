@@ -1,0 +1,460 @@
+import 'dotenv/config';
+import express from 'express';
+import path from 'path';
+import fs from 'fs';
+import { fileURLToPath } from 'url';
+import { GoogleGenAI } from '@google/genai';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT) || 3000;
+const app = express();
+
+// Allow base64 image payloads up to 15 MB for webcam/uploaded product photos
+app.use(express.json({ limit: '15mb' }));
+
+const ALLOWED_MIME_TYPES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/heic',
+  'image/heif',
+]);
+
+let cachedAi: GoogleGenAI | null = null;
+function getGeminiClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) return null;
+  if (!cachedAi) {
+    cachedAi = new GoogleGenAI({
+      apiKey,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+  }
+  return cachedAi;
+}
+
+app.get('/api/health', (_req, res) => {
+  res.json({ ok: true, visionConfigured: Boolean(process.env.GEMINI_API_KEY) });
+});
+
+app.post('/api/vision/scan-product', async (req, res) => {
+  try {
+    const { imageBase64, mimeType } = req.body ?? {};
+
+    if (!imageBase64 || typeof imageBase64 !== 'string') {
+      res.status(400).json({ error: 'يرجى إرسال صورة صالحة للمنتج.' });
+      return;
+    }
+
+    const normalizedMime =
+      typeof mimeType === 'string' && ALLOWED_MIME_TYPES.has(mimeType.toLowerCase())
+        ? mimeType.toLowerCase()
+        : 'image/jpeg';
+
+    // Strip data URL prefix if present
+    const rawBase64 = imageBase64.includes(',')
+      ? imageBase64.split(',')[1]
+      : imageBase64;
+
+    if (!rawBase64 || rawBase64.length < 100) {
+      res.status(400).json({ error: 'بيانات الصورة غير مكتملة أو صغيرة جداً.' });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: 'خدمة تحليل الصور غير مفعلة حالياً لأن مفتاح API غير متوفر في بيئة الخادم.',
+      });
+      return;
+    }
+
+    const prompt = [
+      'أنت مساعد متخصص في قراءة عبوات منتجات السوبر ماركت والبقالة بدقة عالية.',
+      'افحص هذه الصورة واستخرج البيانات التالية بصيغة JSON فقط:',
+      '- name: اسم المنتج والعلامة التجارية باللغة العربية بشكل مختصر وواضح (مثال: شيبس ماستر، عصير المراعي، حليب نيدو). إذا كان الاسم بالإنجليزية فقط فاكتبه بالعربية مع إمكانية إضافة الاسم التجاري.',
+      '- flavor: النكهة أو الطعمة أو النوع الفرعي إن وجد على العبوة (مثال: ملح وخل، مانجو، كامل الدسم، شوكولاتة). اتركه فارغاً "" إن لم يوجد.',
+      '- size: الحجم أو الوزن أو العدد كما هو مكتوب على العبوة (مثال: 150غ، 1 لتر، 330مل، 12 قطعة). اتركه فارغاً "" إن لم يوجد.',
+      '- barcode: رقم الباركود (أرقام فقط بدون مسافات) إن كان ظاهراً بوضوح تام في الصورة. اتركه فارغاً "" إذا لم يكن واضحاً أو غير موجود.',
+      '- category: اختر التصنيف الأنسب بالعربية من بين: (مشروبات وعصائر، سناكس وشيبس، ألبان وأجبان، مواد غذائية، معلبات، حلويات وبسكويت، منظفات وعناية، مخبوزات، مجمدات، أخرى).',
+      '- notes: ملاحظة قصيرة جداً عن وضوح الصورة أو عدم وضوح الباركود (أو فارغة).',
+    ].join('\n');
+
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      input: [
+        {
+          type: 'image',
+          mime_type: normalizedMime,
+          data: rawBase64,
+        },
+        {
+          type: 'text',
+          text: prompt,
+        },
+      ],
+      system_instruction:
+        'استخرج بيانات عبوة المنتج بدقة من الصورة فقط دون تخمين أرقام باركود غير واضحة. أرجع كائن JSON مطابقاً للمخطط المطلوب.',
+      generation_config: {
+        thinking_level: 'low',
+      },
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            name: { type: 'string', description: 'اسم المنتج والعلامة التجارية بالعربية' },
+            flavor: { type: 'string', description: 'النكهة أو الطعمة إن وجدت' },
+            size: { type: 'string', description: 'الحجم أو الوزن إن وجد' },
+            barcode: { type: 'string', description: 'أرقام الباركود فقط إن كانت واضحة تماماً' },
+            category: { type: 'string', description: 'تصنيف المنتج بالعربية' },
+            notes: { type: 'string', description: 'ملاحظة قصيرة اختيارية' },
+          },
+          required: ['name', 'flavor', 'size', 'barcode', 'category'],
+        },
+      },
+      store: false,
+    });
+
+    const rawText = interaction.output_text?.trim() || '{}';
+    let parsed: {
+      name?: string;
+      flavor?: string;
+      size?: string;
+      barcode?: string;
+      category?: string;
+      notes?: string;
+    };
+
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {
+      const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+      if (!jsonMatch) {
+        res.status(502).json({ error: 'تعذر قراءة استجابة تحليل الصورة. يرجى المحاولة بصورة أوضح.' });
+        return;
+      }
+      parsed = JSON.parse(jsonMatch[0]);
+    }
+
+    const cleanBarcode = typeof parsed.barcode === 'string'
+      ? parsed.barcode.replace(/[^\d]/g, '')
+      : '';
+
+    res.json({
+      name: typeof parsed.name === 'string' ? parsed.name.trim() : '',
+      flavor: typeof parsed.flavor === 'string' ? parsed.flavor.trim() : '',
+      size: typeof parsed.size === 'string' ? parsed.size.trim() : '',
+      barcode: cleanBarcode.length >= 6 ? cleanBarcode : '',
+      category: typeof parsed.category === 'string' && parsed.category.trim()
+        ? parsed.category.trim()
+        : 'أخرى',
+      notes: typeof parsed.notes === 'string' ? parsed.notes.trim() : '',
+    });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error('[Vision API Error]:', message);
+
+    if (message.includes('PERMISSION_DENIED') || message.includes('API_KEY_INVALID') || message.includes('403')) {
+      res.status(403).json({
+        error: 'تعذر المصادقة مع خدمة الذكاء الاصطناعي. يرجى التحقق من مفتاح API في إعدادات المشروع.',
+      });
+      return;
+    }
+
+    if (message.includes('RESOURCE_EXHAUSTED') || message.includes('429')) {
+      res.status(429).json({
+        error: 'تم تجاوز حد الطلبات المؤقت لخدمة تحليل الصور. يرجى المحاولة بعد قليل.',
+      });
+      return;
+    }
+
+    res.status(500).json({
+      error: 'حدث خطأ أثناء تحليل صورة المنتج. يمكنك المحاولة مرة أخرى أو إدخال البيانات يدوياً.',
+    });
+  }
+});
+
+// ---- Real-Time Mobile <-> Desktop Sync Engine (Room-Isolated SSE) ----
+interface SyncProductPayload {
+  clientEventId: string;
+  barcode: string;
+  name: string;
+  flavor: string;
+  size: string;
+  category: string;
+  stock: number;
+  costPrice: number;
+  costCurrency: 'USD' | 'LBP';
+  salePrice: number;
+  saleCurrency: 'USD' | 'LBP';
+  receivedAt: number;
+}
+
+interface SyncClient {
+  id: string;
+  role: 'desktop' | 'mobile';
+  res: express.Response;
+}
+
+interface SyncRoom {
+  clients: Map<string, SyncClient>;
+  pendingProducts: SyncProductPayload[];
+  seenEventIds: Set<string>;
+  lastActivity: number;
+}
+
+const syncRooms = new Map<string, SyncRoom>();
+const MAX_ROOMS = 500;
+const MAX_PENDING_PER_ROOM = 100;
+
+function sanitizeRoomId(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 20);
+}
+
+function getOrCreateRoom(roomId: string): SyncRoom {
+  let room = syncRooms.get(roomId);
+  if (!room) {
+    if (syncRooms.size >= MAX_ROOMS) {
+      let oldestKey: string | null = null;
+      let oldestTime = Infinity;
+      for (const [k, r] of syncRooms.entries()) {
+        if (r.clients.size === 0 && r.lastActivity < oldestTime) {
+          oldestTime = r.lastActivity;
+          oldestKey = k;
+        }
+      }
+      if (oldestKey) syncRooms.delete(oldestKey);
+    }
+    room = {
+      clients: new Map(),
+      pendingProducts: [],
+      seenEventIds: new Set(),
+      lastActivity: Date.now(),
+    };
+    syncRooms.set(roomId, room);
+  }
+  room.lastActivity = Date.now();
+  return room;
+}
+
+function getRoomPresence(room: SyncRoom) {
+  let desktopCount = 0;
+  let mobileCount = 0;
+  for (const client of room.clients.values()) {
+    if (client.role === 'desktop') desktopCount += 1;
+    else mobileCount += 1;
+  }
+  return { desktopCount, mobileCount };
+}
+
+function writeSseEvent(res: express.Response, eventName: string, data: unknown) {
+  try {
+    res.write(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`);
+  } catch {
+    // Ignore writes to closed sockets
+  }
+}
+
+function broadcastPresence(room: SyncRoom) {
+  const presence = getRoomPresence(room);
+  for (const client of room.clients.values()) {
+    writeSseEvent(client.res, 'presence', presence);
+  }
+}
+
+app.get('/api/sync/stream', (req, res) => {
+  const roomId = sanitizeRoomId(req.query.room);
+  const role: 'desktop' | 'mobile' = req.query.role === 'mobile' ? 'mobile' : 'desktop';
+
+  if (roomId.length < 4) {
+    res.status(400).json({ error: 'رمز الربط غير صالح.' });
+    return;
+  }
+
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  if (typeof res.flushHeaders === 'function') {
+    res.flushHeaders();
+  }
+
+  const room = getOrCreateRoom(roomId);
+  const clientId = `${role}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  room.clients.set(clientId, { id: clientId, role, res });
+
+  const presence = getRoomPresence(room);
+  writeSseEvent(res, 'init', {
+    roomId,
+    presence,
+    pendingProducts: role === 'desktop' ? room.pendingProducts : [],
+  });
+  broadcastPresence(room);
+
+  const heartbeat = setInterval(() => {
+    try {
+      res.write(': ping\n\n');
+    } catch {
+      clearInterval(heartbeat);
+    }
+  }, 20000);
+
+  req.on('close', () => {
+    clearInterval(heartbeat);
+    room.clients.delete(clientId);
+    room.lastActivity = Date.now();
+    broadcastPresence(room);
+  });
+});
+
+app.get('/api/sync/status', (req, res) => {
+  const roomId = sanitizeRoomId(req.query.room);
+  if (roomId.length < 4) {
+    res.status(400).json({ error: 'رمز الربط غير صالح.' });
+    return;
+  }
+  const room = syncRooms.get(roomId);
+  if (!room) {
+    res.json({ roomId, desktopCount: 0, mobileCount: 0, pendingCount: 0 });
+    return;
+  }
+  const presence = getRoomPresence(room);
+  res.json({
+    roomId,
+    ...presence,
+    pendingCount: room.pendingProducts.length,
+  });
+});
+
+app.post('/api/sync/products', (req, res) => {
+  const roomId = sanitizeRoomId(req.body?.room);
+  if (roomId.length < 4) {
+    res.status(400).json({ error: 'رمز الربط مع الكمبيوتر غير صالح.' });
+    return;
+  }
+
+  const raw = req.body?.product ?? {};
+  const name = typeof raw.name === 'string' ? raw.name.trim().slice(0, 140) : '';
+  if (!name) {
+    res.status(400).json({ error: 'يرجى إدخال اسم المنتج قبل الإرسال.' });
+    return;
+  }
+
+  const salePrice = Number(raw.salePrice);
+  if (!Number.isFinite(salePrice) || salePrice <= 0) {
+    res.status(400).json({ error: 'يرجى إدخال سعر بيع صحيح أكبر من صفر.' });
+    return;
+  }
+
+  const clientEventId =
+    typeof req.body?.clientEventId === 'string' && req.body.clientEventId.trim()
+      ? req.body.clientEventId.trim().slice(0, 80)
+      : `evt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+  const room = getOrCreateRoom(roomId);
+
+  // Idempotency guard against duplicate retries
+  if (room.seenEventIds.has(clientEventId)) {
+    const presence = getRoomPresence(room);
+    res.json({ ok: true, duplicate: true, deliveredToDesktop: presence.desktopCount > 0, eventId: clientEventId });
+    return;
+  }
+
+  const eventPayload: SyncProductPayload = {
+    clientEventId,
+    barcode: typeof raw.barcode === 'string' ? raw.barcode.trim().slice(0, 64) : '',
+    name,
+    flavor: typeof raw.flavor === 'string' ? raw.flavor.trim().slice(0, 100) : '',
+    size: typeof raw.size === 'string' ? raw.size.trim().slice(0, 60) : '',
+    category: typeof raw.category === 'string' && raw.category.trim() ? raw.category.trim().slice(0, 60) : 'أخرى',
+    stock: Math.max(0, Math.round(Number(raw.stock) || 0)),
+    costPrice: Math.max(0, Number(raw.costPrice) || 0),
+    costCurrency: raw.costCurrency === 'LBP' ? 'LBP' : 'USD',
+    salePrice,
+    saleCurrency: raw.saleCurrency === 'LBP' ? 'LBP' : 'USD',
+    receivedAt: Date.now(),
+  };
+
+  room.seenEventIds.add(clientEventId);
+  if (room.seenEventIds.size > 500) {
+    const first = room.seenEventIds.values().next().value;
+    if (first) room.seenEventIds.delete(first);
+  }
+
+  room.pendingProducts.push(eventPayload);
+  if (room.pendingProducts.length > MAX_PENDING_PER_ROOM) {
+    room.pendingProducts.shift();
+  }
+
+  // Broadcast immediately to all desktop clients in this room
+  let deliveredCount = 0;
+  for (const client of room.clients.values()) {
+    if (client.role === 'desktop') {
+      writeSseEvent(client.res, 'product:incoming', eventPayload);
+      deliveredCount += 1;
+    }
+  }
+
+  res.json({
+    ok: true,
+    duplicate: false,
+    deliveredToDesktop: deliveredCount > 0,
+    desktopCount: deliveredCount,
+    eventId: clientEventId,
+  });
+});
+
+app.post('/api/sync/ack', (req, res) => {
+  const roomId = sanitizeRoomId(req.body?.room);
+  const eventIds = Array.isArray(req.body?.eventIds) ? req.body.eventIds : [];
+  if (roomId.length < 4 || eventIds.length === 0) {
+    res.json({ ok: true });
+    return;
+  }
+  const room = syncRooms.get(roomId);
+  if (room) {
+    const ackSet = new Set(eventIds.filter((id: unknown): id is string => typeof id === 'string'));
+    room.pendingProducts = room.pendingProducts.filter((p) => !ackSet.has(p.clientEventId));
+    room.lastActivity = Date.now();
+  }
+  res.json({ ok: true });
+});
+
+async function startServer() {
+  const isProd = process.env.NODE_ENV === 'production';
+
+  if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.resolve(__dirname, 'dist');
+    if (fs.existsSync(distPath)) {
+      app.use(express.static(distPath));
+      app.get('*', (req, res) => {
+        if (req.path.startsWith('/api/')) {
+          res.status(404).json({ error: 'المسار غير موجود' });
+          return;
+        }
+        res.sendFile(path.join(distPath, 'index.html'));
+      });
+    }
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Raseed POS server running on http://localhost:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});
