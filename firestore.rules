@@ -207,6 +207,28 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidSupplier(data, userId, supplierId) {
+      return data.keys().hasAll([
+          'ownerId', 'id', 'name', 'invoices', 'payments',
+          'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'id', 'name', 'phone', 'note', 'invoices',
+          'payments', 'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && isValidId(data.ownerId) && data.ownerId == userId
+        && data.id is string && isValidId(data.id) && data.id == supplierId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 60))
+        && (!('note' in data) || (data.note is string && data.note.size() <= 500))
+        && data.invoices is list && data.invoices.size() <= 200 && (data.invoices.size() == 0 || data.invoices[0] is map)
+        && data.payments is list && data.payments.size() <= 500 && (data.payments.size() == 0 || data.payments[0] is map)
+        && isValidNumber(data.createdAtMs) && data.createdAtMs >= 0
+        && isValidNumber(data.updatedAtMs) && data.updatedAtMs >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // Per-user isolated store settings
     match /users/{userId}/settings/{settingId} {
       allow get: if isOwner(userId) && isValidId(userId) && isValidId(settingId) && settingId == 'app';
@@ -300,6 +322,31 @@ service cloud.firestore {
           'createdAtMs', 'updatedAtMs', 'updatedAt'
         ]);
       allow delete: if isOwner(userId) && isValidId(userId) && isValidId(customerId);
+    }
+
+    // Per-user isolated supplier purchase invoices and payments
+    match /users/{userId}/suppliers/{supplierId} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidId(supplierId);
+      allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidId(supplierId)
+        && isValidSupplier(incoming(), userId, supplierId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidId(supplierId)
+        && isValidSupplier(incoming(), userId, supplierId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'phone', 'note', 'invoices', 'payments',
+          'createdAtMs', 'updatedAtMs', 'updatedAt'
+        ]);
+      allow delete: if isOwner(userId) && isValidId(userId) && isValidId(supplierId);
     }
   }
 }

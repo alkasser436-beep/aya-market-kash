@@ -169,6 +169,35 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "CloudSupplier": {
+      "title": "CloudSupplier",
+      "description": "Private supplier/company account with purchase invoices and payments scoped strictly to the owning Google account.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 60 },
+        "note": { "type": "string", "maxLength": 500 },
+        "invoices": { "type": "array" },
+        "payments": { "type": "array" },
+        "createdAtMs": { "type": "number" },
+        "updatedAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "id",
+        "name",
+        "invoices",
+        "payments",
+        "createdAtMs",
+        "updatedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -187,6 +216,10 @@
     "/users/{userId}/customers/{customerId}": {
       "schema": { "$ref": "#/entities/CloudCustomerDebt" },
       "description": "Private customer debt ledgers (PII isolated strictly to owner) synced for the authenticated Google user."
+    },
+    "/users/{userId}/suppliers/{supplierId}": {
+      "schema": { "$ref": "#/entities/CloudSupplier" },
+      "description": "Private supplier purchase invoices and payments synced for the authenticated Google user."
     }
   }
 }

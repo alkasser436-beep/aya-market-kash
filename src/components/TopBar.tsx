@@ -68,6 +68,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   const navItems: Array<{ id: AppView; label: string }> = [
     { id: 'pos', label: t.navPos },
     { id: 'debts', label: t.navDebts },
+    { id: 'suppliers', label: t.navSuppliers },
     { id: 'inventory', label: t.navInventory },
     { id: 'scale', label: t.navScale },
     { id: 'labels', label: t.navLabels },

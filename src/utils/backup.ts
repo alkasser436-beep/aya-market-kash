@@ -1,5 +1,14 @@
 import * as XLSX from 'xlsx';
-import type { AppSettings, BackupPayload, Currency, CustomerDebt, PendingScan, Product, SaleRecord } from '../types';
+import type {
+  AppSettings,
+  BackupPayload,
+  Currency,
+  CustomerDebt,
+  PendingScan,
+  Product,
+  SaleRecord,
+  Supplier,
+} from '../types';
 import { getDualPrices } from './currency';
 
 export function exportJsonBackup(
@@ -7,17 +16,19 @@ export function exportJsonBackup(
   sales: SaleRecord[],
   settings: AppSettings,
   pendingScans: PendingScan[],
-  customers: CustomerDebt[] = []
+  customers: CustomerDebt[] = [],
+  suppliers: Supplier[] = []
 ) {
   const payload: BackupPayload = {
     app: 'raseed-pos',
-    version: 2,
+    version: 3,
     exportedAt: Date.now(),
     settings,
     products,
     sales,
     pendingScans,
     customers,
+    suppliers,
   };
 
   const blob = new Blob([JSON.stringify(payload, null, 2)], {
@@ -49,6 +60,7 @@ export async function parseJsonBackup(file: File): Promise<BackupPayload> {
     sales: parsed.sales,
     pendingScans: Array.isArray(parsed.pendingScans) ? parsed.pendingScans : [],
     customers: Array.isArray(parsed.customers) ? parsed.customers : [],
+    suppliers: Array.isArray(parsed.suppliers) ? parsed.suppliers : [],
   };
 }
 

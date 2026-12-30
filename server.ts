@@ -250,6 +250,287 @@ app.post('/api/vision/scan-product', async (req, res) => {
   }
 });
 
+function normalizeDigits(raw: string): string {
+  return raw
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/٫/g, '.')
+    .replace(/٬/g, ',');
+}
+
+function parseFlexibleNumber(val: unknown): number {
+  if (typeof val === 'number' && Number.isFinite(val)) return Math.max(0, val);
+  if (typeof val !== 'string') return 0;
+  let cleaned = normalizeDigits(val).replace(/[^\d.,-]/g, '').trim();
+  if (!cleaned) return 0;
+  // Handle thousands separators like 1,500,000 or 1,250.50
+  if (cleaned.includes(',') && cleaned.includes('.')) {
+    if (cleaned.lastIndexOf('.') > cleaned.lastIndexOf(',')) {
+      cleaned = cleaned.replace(/,/g, '');
+    } else {
+      cleaned = cleaned.replace(/\./g, '').replace(',', '.');
+    }
+  } else if (cleaned.includes(',')) {
+    const parts = cleaned.split(',');
+    if (parts.length > 2 || (parts.length === 2 && parts[1].length === 3)) {
+      cleaned = cleaned.replace(/,/g, '');
+    } else {
+      cleaned = cleaned.replace(',', '.');
+    }
+  }
+  const n = Number(cleaned);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+function normalizeInvoiceDate(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const s = normalizeDigits(raw).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const dmy = s.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})$/);
+  if (dmy) {
+    const day = Number(dmy[1]);
+    const month = Number(dmy[2]);
+    let year = Number(dmy[3]);
+    if (year < 100) year += 2000;
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31 && year >= 2000 && year <= 2100) {
+      return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    }
+  }
+  const ymd = s.match(/^(\d{4})[\/\-.](\d{1,2})[\/\-.](\d{1,2})$/);
+  if (ymd) {
+    const year = Number(ymd[1]);
+    const month = Number(ymd[2]);
+    const day = Number(ymd[3]);
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31 && year >= 2000 && year <= 2100) {
+      return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    }
+  }
+  return '';
+}
+
+app.post('/api/vision/scan-invoice', async (req, res) => {
+  try {
+    const { imageBase64, mimeType } = req.body ?? {};
+
+    if (!imageBase64 || typeof imageBase64 !== 'string') {
+      res.status(400).json({ error: 'يرجى إرسال صورة صالحة للفاتورة.' });
+      return;
+    }
+
+    const normalizedMime =
+      typeof mimeType === 'string' && ALLOWED_MIME_TYPES.has(mimeType.toLowerCase())
+        ? mimeType.toLowerCase()
+        : 'image/jpeg';
+
+    const rawBase64 = imageBase64.includes(',')
+      ? imageBase64.split(',')[1]
+      : imageBase64;
+
+    if (!rawBase64 || rawBase64.length < 100) {
+      res.status(400).json({ error: 'بيانات صورة الفاتورة غير مكتملة أو صغيرة جداً.' });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: 'خدمة قراءة الفواتير غير مفعلة حالياً لأن مفتاح API غير متوفر في بيئة الخادم.',
+      });
+      return;
+    }
+
+    const systemInstruction = [
+      'أنت محاسب وخبير OCR فائق الدقة في قراءة فواتير الشراء التجارية (المطبوعة والمكتوبة بخط اليد) للسوبرماركت في لبنان والعالم العربي.',
+      'تستطيع قراءة الجداول بالعربية والإنجليزية والفرنسية سواء كانت من اليمين لليسار (RTL) أو اليسار لليمين (LTR)، وحتى لو كانت الصورة مائلة قليلاً أو ذات خط صغير أو إضاءة متوسطة.',
+      'مهمتك تحويل كل سطر مادة في جدول الفاتورة بدقة كاملة إلى: name (اسم المادة)، unitPrice (سعر الوحدة)، quantity (الكمية)، total (مجموع السطر).',
+      'تحقق حسابياً من كل سطر: يجب أن يكون unitPrice × quantity ≈ total (بعد الخصم إن وجد في نفس السطر). إذا كان أحد الأرقام ملتبساً بصرياً (مثل 5/6 أو 8/3 أو 1/7) فاستعمل معادلة الضرب والمجموع النهائي للفاتورة للتأكد من الرقم الصحيح.',
+      'لا تدرج صفوف العناوين أو المجاميع الفرعية أو الضريبة أو المجموع النهائي أو التوقيعات ضمن قائمة items.',
+      'أرجع JSON مطابق للمخطط فقط دون أي نص أو شرح إضافي.',
+    ].join(' ');
+
+    const prompt = [
+      'اقرأ صورة فاتورة الشراء هذه بدقة متناهية واستخرج:',
+      '1. invoiceNumber: رقم الفاتورة كما يظهر (أو "" إن لم يوجد).',
+      '2. invoiceDate: تاريخ الفاتورة بصيغة YYYY-MM-DD (إن كان بصيغة يوم/شهر/سنة حوّله لـ YYYY-MM-DD، وإلا "").',
+      '3. currency: عملة الفاتورة "USD" أو "LBP" (إذا كانت المبالغ بالآلاف/الملايين أو كتب ل.ل/LBP/LL اختر "LBP"، وإذا ظهر $ أو USD أو أسعار عشرية صغيرة اختر "USD").',
+      '4. supplierName: اسم الشركة/المورد الظاهر في أعلى الفاتورة إن وجد، وإلا "".',
+      '5. reportedTotal: المجموع النهائي المكتوب أسفل الفاتورة (رقم فقط بأرقام إنجليزية، 0 إن لم يظهر).',
+      '6. items: مصفوفة كل المواد داخل الفاتورة بالترتيب من الأعلى للأسفل، لكل مادة:',
+      '   - name: اسم المادة الكامل مع الوزن/العبوة/القياس إن ذُكر (مثال: "زيت دوار الشمس 1.8 لتر" أو "صندوق مياه تنورين 12×1.5ل").',
+      '   - unitPrice: سعر الوحدة الواحدة الصافي (رقم فقط بأرقام إنجليزية). إذا ظهر السعر للعلبة/الكرتون كما في الكمية فاستعمله كما هو في الفاتورة.',
+      '   - quantity: الكمية (رقم موجب؛ إن كانت غير مذكورة أو فارغة اجعلها 1).',
+      '   - total: مجموع هذا السطر (رقم فقط). إذا لم يُذكر total احسبه unitPrice × quantity.',
+      'ملاحظات هامة:',
+      '- حوّل جميع الأرقام العربية الشرقية (٠١٢٣٤٥٦٧٨٩) إلى أرقام غربية (0123456789).',
+      '- انتبه للفواصل العشرية وفواصل الآلاف (مثلاً 1,500,000 ليرة هي 1500000، و 1.50 دولار هي 1.5).',
+      '- اقرأ كل سطر حتى لو كانت الفاتورة طويلة أو مكتوبة بخط اليد، ولا تتخطَّ أي مادة.',
+    ].join('\n');
+
+    const callInvoiceModel = async (
+      model: 'gemini-helium' | 'gemini-3.5-flash-lite',
+      thinkingLevel: 'medium' | 'low'
+    ) => {
+      const interaction = await ai.interactions.create({
+        model,
+        input: [
+          {
+            type: 'image',
+            mime_type: normalizedMime,
+            data: rawBase64,
+          },
+          {
+            type: 'text',
+            text: prompt,
+          },
+        ],
+        system_instruction: systemInstruction,
+        generation_config: {
+          thinking_level: thinkingLevel,
+        },
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              invoiceNumber: { type: 'string' },
+              invoiceDate: { type: 'string' },
+              currency: { type: 'string', enum: ['USD', 'LBP'] },
+              supplierName: { type: 'string' },
+              reportedTotal: { type: 'number' },
+              items: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    name: { type: 'string' },
+                    unitPrice: { type: 'number' },
+                    quantity: { type: 'number' },
+                    total: { type: 'number' },
+                  },
+                  required: ['name', 'unitPrice', 'quantity', 'total'],
+                },
+              },
+            },
+            required: ['invoiceNumber', 'invoiceDate', 'currency', 'supplierName', 'reportedTotal', 'items'],
+          },
+        },
+        store: false,
+      });
+
+      const rawText = (interaction.output_text || '').trim();
+      const cleanedText = rawText
+        .replace(/^```(?:json)?\s*/i, '')
+        .replace(/\s*```$/i, '')
+        .trim();
+
+      if (!cleanedText) return null;
+      try {
+        return JSON.parse(cleanedText) as Record<string, unknown>;
+      } catch {
+        const match = cleanedText.match(/\{[\s\S]*\}/);
+        return match ? (JSON.parse(match[0]) as Record<string, unknown>) : null;
+      }
+    };
+
+    let parsed: Record<string, unknown> | null = null;
+    try {
+      parsed = await callInvoiceModel('gemini-helium', 'medium');
+    } catch (primaryErr: unknown) {
+      const msg = primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
+      if (msg.includes('PERMISSION_DENIED') || msg.includes('API_KEY_INVALID') || msg.includes('403')) {
+        throw primaryErr;
+      }
+      console.warn('[Invoice Vision Primary Fallback]:', msg.slice(0, 140));
+      parsed = await callInvoiceModel('gemini-3.5-flash-lite', 'low');
+    }
+
+    if (!parsed) {
+      res.status(502).json({ error: 'تعذر استخراج جدول الفاتورة من الصورة. يرجى المحاولة بصورة أوضح.' });
+      return;
+    }
+
+    const currency: 'USD' | 'LBP' = parsed.currency === 'LBP' ? 'LBP' : 'USD';
+    const rawItems = Array.isArray(parsed.items) ? parsed.items : [];
+
+    const items = rawItems
+      .map((entry) => {
+        if (!entry || typeof entry !== 'object') return null;
+        const row = entry as Record<string, unknown>;
+        const name = typeof row.name === 'string' ? row.name.trim().slice(0, 180) : '';
+        if (!name) return null;
+
+        let quantity = parseFlexibleNumber(row.quantity);
+        let unitPrice = parseFlexibleNumber(row.unitPrice);
+        let total = parseFlexibleNumber(row.total);
+
+        if (quantity <= 0) quantity = 1;
+        if (unitPrice <= 0 && total > 0) {
+          unitPrice = total / quantity;
+        }
+        if (total <= 0 && unitPrice > 0) {
+          total = unitPrice * quantity;
+        }
+
+        const roundVal = (n: number) =>
+          currency === 'LBP' ? Math.round(n) : Math.round(n * 1000) / 1000;
+        const roundTotal = (n: number) =>
+          currency === 'LBP' ? Math.round(n) : Math.round(n * 100) / 100;
+
+        return {
+          name,
+          unitPrice: roundVal(unitPrice),
+          quantity: Math.round(quantity * 1000) / 1000,
+          total: roundTotal(total),
+        };
+      })
+      .filter((item): item is { name: string; unitPrice: number; quantity: number; total: number } => item !== null);
+
+    const calculatedRaw = items.reduce((sum, item) => sum + item.total, 0);
+    const calculatedTotal =
+      currency === 'LBP' ? Math.round(calculatedRaw) : Math.round(calculatedRaw * 100) / 100;
+    const reportedTotal = parseFlexibleNumber(parsed.reportedTotal);
+    const tolerance = currency === 'LBP' ? Math.max(1000, calculatedTotal * 0.01) : Math.max(0.05, calculatedTotal * 0.01);
+    const totalMismatch =
+      reportedTotal > 0 && Math.abs(reportedTotal - calculatedTotal) > tolerance;
+
+    res.json({
+      invoiceNumber:
+        typeof parsed.invoiceNumber === 'string' ? parsed.invoiceNumber.trim().slice(0, 80) : '',
+      invoiceDate: normalizeInvoiceDate(parsed.invoiceDate),
+      currency,
+      supplierName:
+        typeof parsed.supplierName === 'string' ? parsed.supplierName.trim().slice(0, 160) : '',
+      reportedTotal:
+        currency === 'LBP' ? Math.round(reportedTotal) : Math.round(reportedTotal * 100) / 100,
+      calculatedTotal,
+      totalMismatch,
+      items,
+    });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error('[Invoice Vision Error]:', message);
+
+    if (message.includes('PERMISSION_DENIED') || message.includes('API_KEY_INVALID') || message.includes('403')) {
+      res.status(403).json({
+        error: 'تعذر المصادقة مع خدمة الذكاء الاصطناعي. يرجى التحقق من مفتاح API في إعدادات المشروع.',
+      });
+      return;
+    }
+
+    if (message.includes('RESOURCE_EXHAUSTED') || message.includes('429')) {
+      res.status(429).json({
+        error: 'تم تجاوز حد الطلبات المؤقت لخدمة قراءة الفواتير. يرجى المحاولة بعد قليل.',
+      });
+      return;
+    }
+
+    res.status(500).json({
+      error: 'حدث خطأ أثناء قراءة صورة الفاتورة. يرجى المحاولة مرة أخرى أو إدخال البيانات يدوياً.',
+    });
+  }
+});
+
 // ---- Real-Time Mobile <-> Desktop Sync Engine (Room-Isolated SSE) ----
 interface SyncProductPayload {
   clientEventId: string;

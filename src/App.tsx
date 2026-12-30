@@ -18,6 +18,9 @@ import {
   type Product,
   type SaleItem,
   type SaleRecord,
+  type Supplier,
+  type SupplierInvoice,
+  type SupplierPayment,
   type SyncPresence,
   type SyncProductPayload,
   type UnitType,
@@ -28,6 +31,7 @@ import {
   deleteCustomerById,
   deletePendingScan,
   deleteProductById,
+  deleteSupplierById,
   initializeDbAndLoad,
   mergeImportedProducts,
   recordSaleAtomic,
@@ -36,6 +40,7 @@ import {
   savePendingScan,
   saveProduct,
   saveSettings,
+  saveSupplier,
 } from './db/indexedDb';
 import { useBarcodeScanner } from './hooks/useBarcodeScanner';
 import { useOnlineStatus } from './hooks/usePWAInstall';
@@ -53,6 +58,7 @@ import { playMobileArrival, playSaleComplete, playScanError, playScanSuccess } f
 import { TopBar } from './components/TopBar';
 import { PosView } from './components/PosView';
 import { DebtsView } from './components/DebtsView';
+import { SuppliersView } from './components/SuppliersView';
 import { InventoryView } from './components/InventoryView';
 import { ScaleView } from './components/ScaleView';
 import { BarcodeLabelsView } from './components/BarcodeLabelsView';
@@ -67,6 +73,7 @@ import { signInWithGoogle, signOutFromGoogle, subscribeToAuth, testConnection } 
 import {
   deleteCustomerFromCloud,
   deleteProductFromCloud,
+  deleteSupplierFromCloud,
   fetchAllFromCloud,
   loadLastSyncAt,
   mergeLocalAndCloudData,
@@ -75,6 +82,7 @@ import {
   upsertCustomerToCloud,
   upsertProductToCloud,
   upsertSettingsToCloud,
+  upsertSupplierToCloud,
 } from './services/cloudSync';
 import {
   clearCloudOutbox,
@@ -146,6 +154,7 @@ export default function App() {
   const [products, setProducts] = useState<Product[]>([]);
   const [sales, setSales] = useState<SaleRecord[]>([]);
   const [customers, setCustomers] = useState<CustomerDebt[]>([]);
+  const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [pendingScans, setPendingScans] = useState<PendingScan[]>([]);
 
   // POS Cart state
@@ -195,6 +204,8 @@ export default function App() {
   salesRef.current = sales;
   const customersRef = useRef<CustomerDebt[]>([]);
   customersRef.current = customers;
+  const suppliersRef = useRef<Supplier[]>([]);
+  suppliersRef.current = suppliers;
   const settingsRef = useRef<AppSettings>(settings);
   settingsRef.current = settings;
 
@@ -245,6 +256,7 @@ export default function App() {
         setProducts(data.products);
         setSales(data.sales);
         setCustomers(data.customers || []);
+        setSuppliers(data.suppliers || []);
         setSettings(data.settings);
         setPendingScans(data.pendingScans);
         setLoaded(true);
@@ -287,6 +299,11 @@ export default function App() {
             if (c) await upsertCustomerToCloud(uid, c);
           } else if (op.type === 'delete_customer') {
             await deleteCustomerFromCloud(uid, op.entityId);
+          } else if (op.type === 'upsert_supplier') {
+            const sup = suppliersRef.current.find((item) => item.id === op.entityId);
+            if (sup) await upsertSupplierToCloud(uid, sup);
+          } else if (op.type === 'delete_supplier') {
+            await deleteSupplierFromCloud(uid, op.entityId);
           } else if (op.type === 'upsert_settings') {
             await upsertSettingsToCloud(uid, settingsRef.current);
           }
@@ -355,11 +372,13 @@ export default function App() {
         const localEmpty =
           productsRef.current.length === 0 &&
           salesRef.current.length === 0 &&
-          customersRef.current.length === 0;
+          customersRef.current.length === 0 &&
+          suppliersRef.current.length === 0;
         const cloudHasData =
           cloud.products.length > 0 ||
           cloud.sales.length > 0 ||
           cloud.customers.length > 0 ||
+          cloud.suppliers.length > 0 ||
           cloud.settings !== null;
 
         const merged = mergeLocalAndCloudData(
@@ -367,6 +386,7 @@ export default function App() {
             products: productsRef.current,
             sales: salesRef.current,
             customers: customersRef.current,
+            suppliers: suppliersRef.current,
             settings: settingsRef.current,
           },
           cloud
@@ -377,32 +397,38 @@ export default function App() {
             products: merged.products,
             sales: merged.sales,
             customers: merged.customers,
+            suppliers: merged.suppliers,
             settings: merged.settings,
           });
           setProducts(merged.products);
           setSales(merged.sales);
           setCustomers(merged.customers);
+          setSuppliers(merged.suppliers);
           setSettings(merged.settings);
         }
 
         const existingProductIds = new Set(cloud.products.map((p) => p.id));
         const existingSaleIds = new Set(cloud.sales.map((s) => s.id));
         const existingCustomerIds = new Set(cloud.customers.map((c) => c.id));
+        const existingSupplierIds = new Set(cloud.suppliers.map((sup) => sup.id));
 
         if (
           merged.productsToPush.length > 0 ||
           merged.salesToPush.length > 0 ||
           merged.customersToPush.length > 0 ||
+          merged.suppliersToPush.length > 0 ||
           merged.pushSettings
         ) {
           await pushItemsToCloud(user.uid, {
             products: merged.productsToPush,
             sales: merged.salesToPush,
             customers: merged.customersToPush,
+            suppliers: merged.suppliersToPush,
             settings: merged.pushSettings ? merged.settings : undefined,
             existingProductIds,
             existingSaleIds,
             existingCustomerIds,
+            existingSupplierIds,
             hasExistingSettings: cloud.settings !== null,
           });
         }
@@ -529,11 +555,13 @@ export default function App() {
         products: cloud.products,
         sales: cloud.sales,
         customers: cloud.customers,
+        suppliers: cloud.suppliers,
         settings: nextSettings,
       });
       setProducts(cloud.products);
       setSales(cloud.sales);
       setCustomers(cloud.customers);
+      setSuppliers(cloud.suppliers);
       setSettings(nextSettings);
       clearCloudOutbox();
       setCloudPendingCount(0);
@@ -566,10 +594,12 @@ export default function App() {
         products: productsRef.current,
         sales: salesRef.current,
         customers: customersRef.current,
+        suppliers: suppliersRef.current,
         settings: settingsRef.current,
         existingProductIds: new Set(cloud.products.map((p) => p.id)),
         existingSaleIds: new Set(cloud.sales.map((s) => s.id)),
         existingCustomerIds: new Set(cloud.customers.map((c) => c.id)),
+        existingSupplierIds: new Set(cloud.suppliers.map((sup) => sup.id)),
         hasExistingSettings: cloud.settings !== null,
       });
       clearCloudOutbox();
@@ -1510,6 +1540,170 @@ export default function App() {
     [queueCloudSync, showToast, lang]
   );
 
+  // ---- Suppliers & Purchase Invoices Handlers ----
+  const handleAddSupplier = useCallback(
+    async (data: { name: string; phone?: string; note?: string }): Promise<Supplier> => {
+      const now = Date.now();
+      const supplier: Supplier = {
+        id: `sup_${now}_${Math.random().toString(36).slice(2, 6)}`,
+        name: data.name.trim(),
+        phone: data.phone?.trim() || undefined,
+        note: data.note?.trim() || undefined,
+        invoices: [],
+        payments: [],
+        createdAt: now,
+        updatedAt: now,
+      };
+      await saveSupplier(supplier);
+      queueCloudSync('upsert_supplier', supplier.id);
+      setSuppliers((prev) => [supplier, ...prev]);
+      showToast(
+        lang === 'ar' ? `تمت إضافة الشركة «${supplier.name}»` : `Added company "${supplier.name}"`,
+        'success'
+      );
+      return supplier;
+    },
+    [queueCloudSync, showToast, lang]
+  );
+
+  const handleUpdateSupplier = useCallback(
+    async (supplierId: string, data: { name: string; phone?: string; note?: string }) => {
+      const target = suppliers.find((s) => s.id === supplierId);
+      if (!target) return;
+      const next: Supplier = {
+        ...target,
+        name: data.name.trim(),
+        phone: data.phone?.trim() || undefined,
+        note: data.note?.trim() || undefined,
+        updatedAt: Date.now(),
+      };
+      await saveSupplier(next);
+      queueCloudSync('upsert_supplier', next.id);
+      setSuppliers((prev) => prev.map((s) => (s.id === next.id ? next : s)));
+      showToast(lang === 'ar' ? 'تم تحديث بيانات الشركة' : 'Company updated', 'success');
+    },
+    [suppliers, queueCloudSync, showToast, lang]
+  );
+
+  const handleDeleteSupplier = useCallback(
+    async (supplierId: string) => {
+      await deleteSupplierById(supplierId);
+      queueCloudSync('delete_supplier', supplierId);
+      setSuppliers((prev) => prev.filter((s) => s.id !== supplierId));
+      showToast(lang === 'ar' ? 'تم حذف الشركة وفواتيرها' : 'Company deleted', 'info');
+    },
+    [queueCloudSync, showToast, lang]
+  );
+
+  const handleSaveSupplierInvoice = useCallback(
+    async (supplierId: string, invoice: SupplierInvoice) => {
+      const target = suppliers.find((s) => s.id === supplierId);
+      if (!target) return;
+      const exists = target.invoices.some((inv) => inv.id === invoice.id);
+      const nextInvoices = exists
+        ? target.invoices.map((inv) => (inv.id === invoice.id ? invoice : inv))
+        : [invoice, ...target.invoices];
+      const next: Supplier = {
+        ...target,
+        invoices: nextInvoices,
+        updatedAt: Date.now(),
+      };
+      await saveSupplier(next);
+      queueCloudSync('upsert_supplier', next.id);
+      setSuppliers((prev) => prev.map((s) => (s.id === next.id ? next : s)));
+      showToast(
+        lang === 'ar'
+          ? exists
+            ? `تم تحديث فاتورة تاريخ ${invoice.date}`
+            : `تم حفظ فاتورة تاريخ ${invoice.date} ضمن «${target.name}»`
+          : exists
+          ? `Updated invoice (${invoice.date})`
+          : `Saved invoice (${invoice.date}) for "${target.name}"`,
+        'success'
+      );
+    },
+    [suppliers, queueCloudSync, showToast, lang]
+  );
+
+  const handleDeleteSupplierInvoice = useCallback(
+    async (supplierId: string, invoiceId: string) => {
+      const target = suppliers.find((s) => s.id === supplierId);
+      if (!target) return;
+      const next: Supplier = {
+        ...target,
+        invoices: target.invoices.filter((inv) => inv.id !== invoiceId),
+        updatedAt: Date.now(),
+      };
+      await saveSupplier(next);
+      queueCloudSync('upsert_supplier', next.id);
+      setSuppliers((prev) => prev.map((s) => (s.id === next.id ? next : s)));
+      showToast(lang === 'ar' ? 'تم حذف الفاتورة' : 'Invoice deleted', 'info');
+    },
+    [suppliers, queueCloudSync, showToast, lang]
+  );
+
+  const handleRecordSupplierPayment = useCallback(
+    async (
+      supplierId: string,
+      payment: { amount: number; currency: Currency; date: string; note?: string }
+    ) => {
+      const target = suppliers.find((s) => s.id === supplierId);
+      if (!target || payment.amount <= 0) return;
+      const now = Date.now();
+      const amountUsd =
+        payment.currency === 'USD'
+          ? Math.round(payment.amount * 100) / 100
+          : Math.round(toUsd(payment.amount, 'LBP', settings.exchangeRate) * 100) / 100;
+      const amountLbp =
+        payment.currency === 'LBP'
+          ? Math.round(payment.amount)
+          : roundLbp(toLbp(payment.amount, 'USD', settings.exchangeRate), settings.lbpRounding);
+      const entry: SupplierPayment = {
+        id: `spay_${now}_${Math.random().toString(36).slice(2, 6)}`,
+        amount: payment.amount,
+        currency: payment.currency,
+        amountUsd,
+        amountLbp,
+        exchangeRate: settings.exchangeRate,
+        date: payment.date,
+        note: payment.note?.trim() || undefined,
+        createdAt: now,
+      };
+      const next: Supplier = {
+        ...target,
+        payments: [entry, ...target.payments],
+        updatedAt: now,
+      };
+      await saveSupplier(next);
+      queueCloudSync('upsert_supplier', next.id);
+      setSuppliers((prev) => prev.map((s) => (s.id === next.id ? next : s)));
+      showToast(
+        lang === 'ar'
+          ? `تم خصم دفعة (${payment.currency === 'USD' ? formatUsd(payment.amount) : formatLbp(payment.amount, 1, 'ar')}) من حساب «${target.name}»`
+          : `Deducted payment from "${target.name}"`,
+        'success'
+      );
+    },
+    [suppliers, queueCloudSync, settings.exchangeRate, settings.lbpRounding, showToast, lang]
+  );
+
+  const handleDeleteSupplierPayment = useCallback(
+    async (supplierId: string, paymentId: string) => {
+      const target = suppliers.find((s) => s.id === supplierId);
+      if (!target) return;
+      const next: Supplier = {
+        ...target,
+        payments: target.payments.filter((p) => p.id !== paymentId),
+        updatedAt: Date.now(),
+      };
+      await saveSupplier(next);
+      queueCloudSync('upsert_supplier', next.id);
+      setSuppliers((prev) => prev.map((s) => (s.id === next.id ? next : s)));
+      showToast(lang === 'ar' ? 'تم حذف الدفعة وإعادتها للرصيد' : 'Payment removed', 'info');
+    },
+    [suppliers, queueCloudSync, showToast, lang]
+  );
+
   const handleSaveProduct = useCallback(
     async (product: Product, resolvedPendingScanId?: string) => {
       await saveProduct(product);
@@ -1587,12 +1781,12 @@ export default function App() {
   }, []);
 
   const handleExportJson = useCallback(() => {
-    exportJsonBackup(products, sales, settings, pendingScans, customers);
+    exportJsonBackup(products, sales, settings, pendingScans, customers, suppliers);
     showToast(
       lang === 'ar' ? 'تم تصدير النسخة الاحتياطية (JSON) بنجاح' : 'JSON backup exported',
       'success'
     );
-  }, [products, sales, settings, pendingScans, customers, showToast, lang]);
+  }, [products, sales, settings, pendingScans, customers, suppliers, showToast, lang]);
 
   const handleImportJson = useCallback(
     async (file: File) => {
@@ -1602,11 +1796,13 @@ export default function App() {
         setProducts(data.products);
         setSales(data.sales);
         setCustomers(data.customers || []);
+        setSuppliers(data.suppliers || []);
         if (data.settings) setSettings({ ...DEFAULT_SETTINGS, ...data.settings });
         if (data.pendingScans) setPendingScans(data.pendingScans);
         for (const p of data.products) enqueueSyncOp('upsert_product', p.id);
         for (const s of data.sales) enqueueSyncOp('create_sale', s.id);
         for (const c of data.customers || []) enqueueSyncOp('upsert_customer', c.id);
+        for (const sup of data.suppliers || []) enqueueSyncOp('upsert_supplier', sup.id);
         const queued = enqueueSyncOp('upsert_settings', 'app');
         setCloudPendingCount(queued.length);
         if (cloudUserRef.current && isOnlineRef.current) {
@@ -1676,6 +1872,7 @@ export default function App() {
     setProducts([]);
     setSales([]);
     setCustomers([]);
+    setSuppliers([]);
     setPendingScans([]);
     setCart([]);
     setSettings(DEFAULT_SETTINGS);
@@ -1886,6 +2083,21 @@ export default function App() {
             onRecordPayment={handleRecordDebtPayment}
             onAddManualDebt={handleAddManualDebt}
             onDeleteCustomer={handleDeleteCustomer}
+          />
+        )}
+
+        {activeView === 'suppliers' && (
+          <SuppliersView
+            suppliers={suppliers}
+            settings={settings}
+            isOnline={isOnline}
+            onAddSupplier={handleAddSupplier}
+            onUpdateSupplier={handleUpdateSupplier}
+            onDeleteSupplier={handleDeleteSupplier}
+            onSaveInvoice={handleSaveSupplierInvoice}
+            onDeleteInvoice={handleDeleteSupplierInvoice}
+            onRecordPayment={handleRecordSupplierPayment}
+            onDeletePayment={handleDeleteSupplierPayment}
           />
         )}
 

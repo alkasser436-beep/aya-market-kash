@@ -4,6 +4,8 @@ export type SyncOpType =
   | 'create_sale'
   | 'upsert_customer'
   | 'delete_customer'
+  | 'upsert_supplier'
+  | 'delete_supplier'
   | 'upsert_settings';
 
 export interface QueuedSyncOp {
@@ -66,6 +68,16 @@ export function enqueueSyncOp(type: SyncOpType, entityId: string): QueuedSyncOp[
       (op) => !((op.type === 'upsert_customer' || op.type === 'delete_customer') && op.entityId === entityId)
     );
     next.push({ id: `op_uc_${entityId}_${Date.now()}`, type, entityId, queuedAt: Date.now() });
+  } else if (type === 'delete_supplier') {
+    next = current.filter(
+      (op) => !((op.type === 'upsert_supplier' || op.type === 'delete_supplier') && op.entityId === entityId)
+    );
+    next.push({ id: `op_dsup_${entityId}_${Date.now()}`, type, entityId, queuedAt: Date.now() });
+  } else if (type === 'upsert_supplier') {
+    next = current.filter(
+      (op) => !((op.type === 'upsert_supplier' || op.type === 'delete_supplier') && op.entityId === entityId)
+    );
+    next.push({ id: `op_usup_${entityId}_${Date.now()}`, type, entityId, queuedAt: Date.now() });
   } else {
     // create_sale (immutable)
     if (current.some((op) => op.type === 'create_sale' && op.entityId === entityId)) {

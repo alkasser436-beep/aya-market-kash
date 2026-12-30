@@ -2,7 +2,7 @@ export type Language = 'ar' | 'en';
 export type Currency = 'USD' | 'LBP';
 export type PaperSize = '80mm' | '58mm' | 'A4' | 'A5';
 export type ThemeMode = 'light' | 'dark';
-export type AppView = 'pos' | 'debts' | 'inventory' | 'scale' | 'labels' | 'reports' | 'settings';
+export type AppView = 'pos' | 'debts' | 'suppliers' | 'inventory' | 'scale' | 'labels' | 'reports' | 'settings';
 export type UnitType = 'piece' | 'weight';
 export type PaymentMethod = 'LBP' | 'USD' | 'WHISH' | 'DEBT';
 export type BarcodeFormat = 'EAN13' | 'CODE128';
@@ -195,6 +195,67 @@ export interface CustomerDebt {
   updatedAt: number;
 }
 
+export interface SupplierInvoiceItem {
+  id: string;
+  name: string;
+  unitPrice: number;
+  quantity: number;
+  total: number;
+}
+
+export interface SupplierInvoice {
+  id: string;
+  invoiceNumber?: string;
+  date: string;
+  currency: Currency;
+  items: SupplierInvoiceItem[];
+  totalAmount: number;
+  totalUsd: number;
+  totalLbp: number;
+  exchangeRate: number;
+  note?: string;
+  createdAt: number;
+}
+
+export interface SupplierPayment {
+  id: string;
+  amount: number;
+  currency: Currency;
+  amountUsd: number;
+  amountLbp: number;
+  exchangeRate: number;
+  date: string;
+  note?: string;
+  createdAt: number;
+}
+
+export interface Supplier {
+  id: string;
+  name: string;
+  phone?: string;
+  note?: string;
+  invoices: SupplierInvoice[];
+  payments: SupplierPayment[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface VisionInvoiceResult {
+  invoiceNumber: string;
+  invoiceDate: string;
+  currency: Currency;
+  supplierName: string;
+  reportedTotal: number;
+  calculatedTotal: number;
+  totalMismatch: boolean;
+  items: Array<{
+    name: string;
+    unitPrice: number;
+    quantity: number;
+    total: number;
+  }>;
+}
+
 export interface AppSettings {
   language: Language;
   exchangeRate: number;
@@ -265,6 +326,7 @@ export interface BackupPayload {
   sales: SaleRecord[];
   pendingScans?: PendingScan[];
   customers?: CustomerDebt[];
+  suppliers?: Supplier[];
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {

@@ -27,6 +27,9 @@ import {
   type Product,
   type SaleItem,
   type SaleRecord,
+  type Supplier,
+  type SupplierInvoice,
+  type SupplierPayment,
   type UnitType,
 } from '../types';
 
@@ -221,6 +224,32 @@ function buildCustomerPayload(uid: string, c: CustomerDebt, isCreate: boolean) {
     : base;
 }
 
+function buildSupplierPayload(uid: string, sup: Supplier, isCreate: boolean) {
+  const safeId = sanitizeId(sup.id, 'sup');
+  const base: Record<string, unknown> = {
+    name: clampStr(sup.name || 'شركة', 160, 'شركة'),
+    invoices: (sup.invoices || []).slice(0, 200).map((inv: SupplierInvoice) =>
+      stripUndefined({
+        ...inv,
+        items: (inv.items || []).slice(0, 200).map((it) => stripUndefined(it)),
+      })
+    ),
+    payments: (sup.payments || []).slice(0, 500).map((pay: SupplierPayment) => stripUndefined(pay)),
+    createdAtMs: finiteNum(sup.createdAt, Date.now(), 0),
+    updatedAtMs: finiteNum(sup.updatedAt, Date.now(), 0),
+    updatedAt: serverTimestamp(),
+  };
+  if (typeof sup.phone === 'string' && sup.phone.length > 0) {
+    base.phone = clampStr(sup.phone, 60);
+  }
+  if (typeof sup.note === 'string' && sup.note.length > 0) {
+    base.note = clampStr(sup.note, 500);
+  }
+  return isCreate
+    ? { ownerId: uid, id: safeId, ...base, createdAt: serverTimestamp() }
+    : base;
+}
+
 function isNotFoundError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const code = (err as { code?: string }).code;
@@ -342,10 +371,42 @@ export async function deleteCustomerFromCloud(uid: string, customerId: string): 
   }
 }
 
+export async function upsertSupplierToCloud(uid: string, supplier: Supplier): Promise<void> {
+  const safeId = sanitizeId(supplier.id, 'sup');
+  const path = `users/${uid}/suppliers/${safeId}`;
+  const ref = doc(db, 'users', uid, 'suppliers', safeId);
+  try {
+    try {
+      await updateDoc(ref, buildSupplierPayload(uid, supplier, false));
+    } catch (err) {
+      if (isNotFoundError(err)) {
+        await setDoc(ref, buildSupplierPayload(uid, supplier, true));
+      } else {
+        throw err;
+      }
+    }
+    saveLastSyncAt(uid);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteSupplierFromCloud(uid: string, supplierId: string): Promise<void> {
+  const safeId = sanitizeId(supplierId, 'sup');
+  const path = `users/${uid}/suppliers/${safeId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'suppliers', safeId));
+    saveLastSyncAt(uid);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
 export interface CloudSnapshotData {
   products: Product[];
   sales: SaleRecord[];
   customers: CustomerDebt[];
+  suppliers: Supplier[];
   settings: AppSettings | null;
 }
 
@@ -354,6 +415,7 @@ export async function fetchAllFromCloud(uid: string): Promise<CloudSnapshotData>
   const productsPath = `users/${uid}/products`;
   const salesPath = `users/${uid}/sales`;
   const customersPath = `users/${uid}/customers`;
+  const suppliersPath = `users/${uid}/suppliers`;
 
   let settings: AppSettings | null = null;
   try {
@@ -486,21 +548,55 @@ export async function fetchAllFromCloud(uid: string): Promise<CloudSnapshotData>
     handleFirestoreError(err, OperationType.LIST, customersPath);
   }
 
+  let suppliers: Supplier[] = [];
+  try {
+    const supQ = query(
+      collection(db, 'users', uid, 'suppliers'),
+      where('ownerId', '==', uid),
+      limit(500)
+    );
+    const supSnap = await getDocs(supQ);
+    suppliers = supSnap.docs.map((docSnap) => {
+      const d = docSnap.data();
+      return {
+        id: String(d.id || docSnap.id),
+        name: String(d.name || ''),
+        phone: typeof d.phone === 'string' ? d.phone : undefined,
+        note: typeof d.note === 'string' ? d.note : undefined,
+        invoices: Array.isArray(d.invoices) ? (d.invoices as SupplierInvoice[]) : [],
+        payments: Array.isArray(d.payments) ? (d.payments as SupplierPayment[]) : [],
+        createdAt: finiteNum(d.createdAtMs, Date.now(), 0),
+        updatedAt: finiteNum(d.updatedAtMs, Date.now(), 0),
+      };
+    });
+    suppliers.sort((a, b) => b.updatedAt - a.updatedAt);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, suppliersPath);
+  }
+
   saveLastSyncAt(uid);
-  return { products, sales, customers, settings };
+  return { products, sales, customers, suppliers, settings };
 }
 
 export function mergeLocalAndCloudData(
-  local: { products: Product[]; sales: SaleRecord[]; customers: CustomerDebt[]; settings: AppSettings },
+  local: {
+    products: Product[];
+    sales: SaleRecord[];
+    customers: CustomerDebt[];
+    suppliers: Supplier[];
+    settings: AppSettings;
+  },
   cloud: CloudSnapshotData
 ): {
   products: Product[];
   sales: SaleRecord[];
   customers: CustomerDebt[];
+  suppliers: Supplier[];
   settings: AppSettings;
   productsToPush: Product[];
   salesToPush: SaleRecord[];
   customersToPush: CustomerDebt[];
+  suppliersToPush: Supplier[];
   pushSettings: boolean;
 } {
   const productMap = new Map<string, Product>();
@@ -542,8 +638,24 @@ export function mergeLocalAndCloudData(
   }
   const customers = Array.from(customerMap.values()).sort((a, b) => b.updatedAt - a.updatedAt);
 
+  const supplierMap = new Map<string, Supplier>();
+  const cloudSupplierMap = new Map(cloud.suppliers.map((sup) => [sup.id, sup]));
+  const suppliersToPush: Supplier[] = [];
+  for (const csup of cloud.suppliers) supplierMap.set(csup.id, csup);
+  for (const lsup of local.suppliers) {
+    const csup = cloudSupplierMap.get(lsup.id);
+    if (!csup || lsup.updatedAt > csup.updatedAt) {
+      supplierMap.set(lsup.id, lsup);
+      suppliersToPush.push(lsup);
+    }
+  }
+  const suppliers = Array.from(supplierMap.values()).sort((a, b) => b.updatedAt - a.updatedAt);
+
   const hasLocalData =
-    local.products.length > 0 || local.sales.length > 0 || local.customers.length > 0;
+    local.products.length > 0 ||
+    local.sales.length > 0 ||
+    local.customers.length > 0 ||
+    local.suppliers.length > 0;
   const hasCloudSettings = cloud.settings !== null;
   const settings = hasCloudSettings && !hasLocalData ? cloud.settings! : local.settings;
   const pushSettings = !hasCloudSettings || hasLocalData;
@@ -552,10 +664,12 @@ export function mergeLocalAndCloudData(
     products,
     sales,
     customers,
+    suppliers,
     settings,
     productsToPush,
     salesToPush,
     customersToPush,
+    suppliersToPush,
     pushSettings,
   };
 }
@@ -566,10 +680,12 @@ export async function pushItemsToCloud(
     products?: Product[];
     sales?: SaleRecord[];
     customers?: CustomerDebt[];
+    suppliers?: Supplier[];
     settings?: AppSettings;
     existingProductIds?: Set<string>;
     existingSaleIds?: Set<string>;
     existingCustomerIds?: Set<string>;
+    existingSupplierIds?: Set<string>;
     hasExistingSettings?: boolean;
   }
 ): Promise<void> {
@@ -632,6 +748,18 @@ export async function pushItemsToCloud(
       await flushIfFull();
     }
 
+    for (const sup of payload.suppliers || []) {
+      const safeId = sanitizeId(sup.id, 'sup');
+      const ref = doc(db, 'users', uid, 'suppliers', safeId);
+      if (payload.existingSupplierIds?.has(safeId)) {
+        batch.update(ref, buildSupplierPayload(uid, sup, false));
+      } else {
+        batch.set(ref, buildSupplierPayload(uid, sup, true));
+      }
+      count++;
+      await flushIfFull();
+    }
+
     void ops;
     if (count > 0) {
       await batch.commit();
@@ -668,6 +796,11 @@ export async function clearAllCloudData(uid: string): Promise<void> {
     }
     for (const c of cloud.customers) {
       batch.delete(doc(db, 'users', uid, 'customers', sanitizeId(c.id, 'cust')));
+      count++;
+      await flushIfFull();
+    }
+    for (const sup of cloud.suppliers) {
+      batch.delete(doc(db, 'users', uid, 'suppliers', sanitizeId(sup.id, 'sup')));
       count++;
       await flushIfFull();
     }

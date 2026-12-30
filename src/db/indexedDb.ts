@@ -5,17 +5,19 @@ import {
   type PendingScan,
   type Product,
   type SaleRecord,
+  type Supplier,
 } from '../types';
 import { getInitialLanguage } from '../i18n/translations';
 
 const DB_NAME = 'raseed_pos_db';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 
 const STORE_PRODUCTS = 'products';
 const STORE_SALES = 'sales';
 const STORE_SETTINGS = 'settings';
 const STORE_PENDING_SCANS = 'pendingScans';
 const STORE_CUSTOMERS = 'customers';
+const STORE_SUPPLIERS = 'suppliers';
 
 // IDs of previously bundled sample items to remove cleanly for existing installations
 const LEGACY_SEED_IDS = [
@@ -52,6 +54,9 @@ function openDatabase(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(STORE_CUSTOMERS)) {
         db.createObjectStore(STORE_CUSTOMERS, { keyPath: 'id' });
       }
+      if (!db.objectStoreNames.contains(STORE_SUPPLIERS)) {
+        db.createObjectStore(STORE_SUPPLIERS, { keyPath: 'id' });
+      }
     };
 
     request.onsuccess = () => resolve(request.result);
@@ -82,6 +87,7 @@ export async function initializeDbAndLoad(): Promise<{
   settings: AppSettings;
   pendingScans: PendingScan[];
   customers: CustomerDebt[];
+  suppliers: Supplier[];
 }> {
   const db = await openDatabase();
 
@@ -124,22 +130,24 @@ export async function initializeDbAndLoad(): Promise<{
   }
 
   const readTx = db.transaction(
-    [STORE_PRODUCTS, STORE_SALES, STORE_PENDING_SCANS, STORE_CUSTOMERS],
+    [STORE_PRODUCTS, STORE_SALES, STORE_PENDING_SCANS, STORE_CUSTOMERS, STORE_SUPPLIERS],
     'readonly'
   );
-  const [products, sales, pendingScans, customers] = await Promise.all([
+  const [products, sales, pendingScans, customers, suppliers] = await Promise.all([
     reqPromise<Product[]>(readTx.objectStore(STORE_PRODUCTS).getAll()),
     reqPromise<SaleRecord[]>(readTx.objectStore(STORE_SALES).getAll()),
     reqPromise<PendingScan[]>(readTx.objectStore(STORE_PENDING_SCANS).getAll()),
     reqPromise<CustomerDebt[]>(readTx.objectStore(STORE_CUSTOMERS).getAll()),
+    reqPromise<Supplier[]>(readTx.objectStore(STORE_SUPPLIERS).getAll()),
   ]);
 
   products.sort((a, b) => b.updatedAt - a.updatedAt);
   sales.sort((a, b) => b.createdAt - a.createdAt);
   pendingScans.sort((a, b) => b.createdAt - a.createdAt);
   customers.sort((a, b) => b.updatedAt - a.updatedAt);
+  suppliers.sort((a, b) => b.updatedAt - a.updatedAt);
 
-  return { products, sales, settings, pendingScans, customers };
+  return { products, sales, settings, pendingScans, customers, suppliers };
 }
 
 export async function saveProduct(product: Product): Promise<void> {
@@ -220,16 +228,31 @@ export async function deleteCustomerById(id: string): Promise<void> {
   await txDone(tx);
 }
 
+export async function saveSupplier(supplier: Supplier): Promise<void> {
+  const db = await openDatabase();
+  const tx = db.transaction(STORE_SUPPLIERS, 'readwrite');
+  tx.objectStore(STORE_SUPPLIERS).put(supplier);
+  await txDone(tx);
+}
+
+export async function deleteSupplierById(id: string): Promise<void> {
+  const db = await openDatabase();
+  const tx = db.transaction(STORE_SUPPLIERS, 'readwrite');
+  tx.objectStore(STORE_SUPPLIERS).delete(id);
+  await txDone(tx);
+}
+
 export async function replaceAllData(data: {
   products: Product[];
   sales: SaleRecord[];
   settings?: AppSettings;
   pendingScans?: PendingScan[];
   customers?: CustomerDebt[];
+  suppliers?: Supplier[];
 }): Promise<void> {
   const db = await openDatabase();
   const tx = db.transaction(
-    [STORE_PRODUCTS, STORE_SALES, STORE_SETTINGS, STORE_PENDING_SCANS, STORE_CUSTOMERS],
+    [STORE_PRODUCTS, STORE_SALES, STORE_SETTINGS, STORE_PENDING_SCANS, STORE_CUSTOMERS, STORE_SUPPLIERS],
     'readwrite'
   );
 
@@ -257,6 +280,12 @@ export async function replaceAllData(data: {
     const cStore = tx.objectStore(STORE_CUSTOMERS);
     cStore.clear();
     for (const c of data.customers) cStore.put(c);
+  }
+
+  if (data.suppliers) {
+    const supStore = tx.objectStore(STORE_SUPPLIERS);
+    supStore.clear();
+    for (const sup of data.suppliers) supStore.put(sup);
   }
 
   await txDone(tx);
@@ -295,13 +324,14 @@ export async function mergeImportedProducts(products: Product[]): Promise<Produc
 export async function clearAllDataAndReset(): Promise<void> {
   const db = await openDatabase();
   const tx = db.transaction(
-    [STORE_PRODUCTS, STORE_SALES, STORE_PENDING_SCANS, STORE_SETTINGS, STORE_CUSTOMERS],
+    [STORE_PRODUCTS, STORE_SALES, STORE_PENDING_SCANS, STORE_SETTINGS, STORE_CUSTOMERS, STORE_SUPPLIERS],
     'readwrite'
   );
   tx.objectStore(STORE_PRODUCTS).clear();
   tx.objectStore(STORE_SALES).clear();
   tx.objectStore(STORE_PENDING_SCANS).clear();
   tx.objectStore(STORE_CUSTOMERS).clear();
+  tx.objectStore(STORE_SUPPLIERS).clear();
   tx.objectStore(STORE_SETTINGS).put({ key: '__initialized__', value: true });
   tx.objectStore(STORE_SETTINGS).put({ key: 'app_settings', value: DEFAULT_SETTINGS });
   await txDone(tx);

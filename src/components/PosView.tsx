@@ -547,6 +547,7 @@ export const PosView: React.FC<PosViewProps> = ({
                       { id: 'inventory', label: t.navInventory },
                       { id: 'scale', label: t.navScale },
                       { id: 'debts', label: t.navDebts },
+                      { id: 'suppliers', label: t.navSuppliers },
                       { id: 'labels', label: t.navLabels },
                       { id: 'reports', label: t.navReports },
                       { id: 'settings', label: t.navSettings },
