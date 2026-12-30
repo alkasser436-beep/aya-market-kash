@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Copy, Settings, Wallet, X } from 'lucide-react';
+import { Check, Copy, Printer, Settings, Wallet, X } from 'lucide-react';
 import type { Language } from '../types';
 import { formatLbp, formatUsd } from '../utils/currency';
 import { generateWhishQrFromText } from '../utils/whishQr';
+import { WhishPrintModal } from './WhishPrintModal';
 
 interface WhishQrModalProps {
   isOpen: boolean;
@@ -36,6 +37,7 @@ export const WhishQrModal: React.FC<WhishQrModalProps> = ({
   const isAr = language === 'ar';
   const [generatedQr, setGeneratedQr] = useState('');
   const [copied, setCopied] = useState(false);
+  const [printOpen, setPrintOpen] = useState(false);
 
   const cleanNumber = (accountNumber || '').trim();
   const displayName = (accountName || storeName || '').trim();
@@ -157,10 +159,21 @@ export const WhishQrModal: React.FC<WhishQrModalProps> = ({
                 </div>
               )}
 
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 text-center">
+              <div className="w-full flex items-center justify-center">
+                <button
+                  type="button"
+                  onClick={() => setPrintOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 dark:border-rose-900/60 bg-rose-50/70 dark:bg-rose-950/30 px-3 py-1.5 text-[11px] font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-950/50 cursor-pointer"
+                >
+                  <Printer className="h-3.5 w-3.5" />
+                  <span>{isAr ? 'طباعة ورقة QR للمحل' : 'Print QR Sheet'}</span>
+                </button>
+              </div>
+
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 text-center leading-relaxed">
                 {isAr
-                  ? 'اطلب من الزبون مسح الرمز بتطبيق Whish Money ثم اضغط تأكيد بعد وصول التحويل.'
-                  : 'Have the customer scan this QR in Whish Money, then confirm once received.'}
+                  ? 'اطلب من الزبون مسح الرمز بتطبيق Whish Money، وعند وصول إشعار الدفع على هاتفك اضغط تأكيد لإصدار الفاتورة.'
+                  : 'Have the customer scan this QR in Whish Money, then confirm once you see the payment notification on your phone.'}
               </p>
             </div>
           ) : (
@@ -199,6 +212,16 @@ export const WhishQrModal: React.FC<WhishQrModalProps> = ({
           </div>
         </div>
       </div>
+
+      <WhishPrintModal
+        isOpen={printOpen}
+        language={language}
+        storeName={storeName}
+        accountName={accountName}
+        accountNumber={accountNumber}
+        qrImage={qrImage}
+        onClose={() => setPrintOpen(false)}
+      />
     </div>
   );
 };
