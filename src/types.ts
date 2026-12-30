@@ -209,6 +209,9 @@ export interface AppSettings {
   lbpRounding: number;
   lowStockThreshold: number;
   labelSettings: LabelSettings;
+  whishAccountName?: string;
+  whishAccountNumber?: string;
+  whishQrImage?: string;
 }
 
 export interface PendingScan {

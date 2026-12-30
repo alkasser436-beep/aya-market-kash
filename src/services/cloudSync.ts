@@ -95,7 +95,7 @@ function normalizeLabelSettings(raw: Partial<LabelSettings> | undefined): LabelS
 }
 
 function buildSettingsPayload(uid: string, settings: AppSettings, isCreate: boolean) {
-  const base = {
+  const base: Record<string, unknown> = {
     language: settings.language === 'en' ? 'en' : 'ar',
     exchangeRate: finiteNum(settings.exchangeRate, 89500, 1, 100000000),
     storeName: clampStr(settings.storeName, 160),
@@ -115,6 +115,12 @@ function buildSettingsPayload(uid: string, settings: AppSettings, isCreate: bool
     updatedAtMs: Date.now(),
     updatedAt: serverTimestamp(),
   };
+  base.whishAccountName = clampStr(settings.whishAccountName || '', 160);
+  base.whishAccountNumber = clampStr(settings.whishAccountNumber || '', 200);
+  base.whishQrImage =
+    typeof settings.whishQrImage === 'string' && settings.whishQrImage.length <= 200000
+      ? settings.whishQrImage
+      : '';
   return isCreate
     ? { ownerId: uid, ...base, createdAt: serverTimestamp() }
     : base;
@@ -372,6 +378,9 @@ export async function fetchAllFromCloud(uid: string): Promise<CloudSnapshotData>
         lbpRounding: finiteNum(d.lbpRounding, 1000, 0),
         lowStockThreshold: finiteNum(d.lowStockThreshold, 5, 0),
         labelSettings: normalizeLabelSettings(d.labelSettings as Partial<LabelSettings>),
+        whishAccountName: typeof d.whishAccountName === 'string' ? d.whishAccountName : undefined,
+        whishAccountNumber: typeof d.whishAccountNumber === 'string' ? d.whishAccountNumber : undefined,
+        whishQrImage: typeof d.whishQrImage === 'string' ? d.whishQrImage : undefined,
       };
     }
   } catch (err) {

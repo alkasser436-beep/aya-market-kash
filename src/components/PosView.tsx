@@ -16,6 +16,7 @@ import {
   Pin,
   Plus,
   Printer,
+  QrCode,
   Scale,
   Search,
   ShoppingCart,
@@ -49,6 +50,7 @@ import {
 } from '../utils/currency';
 import { formatWeight, normalizePluCode, parseWeightBarcode, roundQty3 } from '../utils/barcode';
 import type { CloudSyncState } from './CloudAccountCard';
+import { WhishQrModal } from './WhishQrModal';
 
 interface PosViewProps {
   products: Product[];
@@ -152,6 +154,7 @@ export const PosView: React.FC<PosViewProps> = ({
   const [newCustomerName, setNewCustomerName] = useState('');
   const [newCustomerPhone, setNewCustomerPhone] = useState('');
   const [newCustomerNote, setNewCustomerNote] = useState('');
+  const [whishModalOpen, setWhishModalOpen] = useState(false);
 
   const lastTriggerRef = useRef(completeTriggerCount);
 
@@ -285,8 +288,27 @@ export const PosView: React.FC<PosViewProps> = ({
       ? roundLbp(toLbp(diffUsd, 'USD', settings.exchangeRate), settings.lbpRounding)
       : 0;
 
+  const completeWhishSale = () => {
+    if (cart.length === 0) return;
+    setWhishModalOpen(false);
+    onCompleteSale({
+      paidUsd: Number(totals.totalUsd.toFixed(2)),
+      paidLbp: 0,
+      changeCurrency: 'USD',
+      changeUsd: 0,
+      changeLbp: 0,
+      paymentMethod: 'WHISH',
+    });
+    setPaidUsdStr('');
+    setPaidLbpStr('');
+  };
+
   const handleCheckoutCashOrWhish = () => {
     if (cart.length === 0 || isShortPayment) return;
+    if (paymentMethod === 'WHISH') {
+      setWhishModalOpen(true);
+      return;
+    }
     onCompleteSale({
       paidUsd: effectivePaidUsd,
       paidLbp: effectivePaidLbp,
@@ -1141,17 +1163,42 @@ export const PosView: React.FC<PosViewProps> = ({
               </div>
             </div>
 
-            {/* Cash Received Inputs (Hidden cleanly when Whish is chosen) */}
+            {/* Cash Received Inputs (Show Whish QR trigger card when Whish is chosen) */}
             {paymentMethod === 'WHISH' ? (
-              <div className="rounded-lg border border-rose-300/60 dark:border-rose-900/60 bg-rose-50/70 dark:bg-rose-950/25 px-3 py-2 text-xs font-medium text-rose-800 dark:text-rose-300 flex items-center justify-between">
-                <span>
-                  {lang === 'ar'
-                    ? 'تحويل عبر Whish Money بالمبلغ الكامل'
-                    : 'Full Whish Money transfer'}
-                </span>
-                <span className="font-mono font-bold tabular-nums" dir="ltr">
-                  {formatUsd(totals.totalUsd)}
-                </span>
+              <div className="rounded-xl border border-rose-300/70 dark:border-rose-900/60 bg-rose-50/70 dark:bg-rose-950/25 px-3 py-2.5 flex items-center justify-between gap-2.5">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  {settings.whishQrImage ? (
+                    <img
+                      src={settings.whishQrImage}
+                      alt="Whish QR"
+                      className="h-11 w-11 rounded-md bg-white p-0.5 object-contain border border-rose-200 shrink-0"
+                    />
+                  ) : (
+                    <div className="h-11 w-11 rounded-md bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-800 flex items-center justify-center shrink-0">
+                      <QrCode className="h-5 w-5 text-rose-600 dark:text-rose-400" />
+                    </div>
+                  )}
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-rose-800 dark:text-rose-300 truncate">
+                      {settings.whishAccountName ||
+                        (lang === 'ar' ? 'تحويل عبر Whish Money' : 'Whish Money transfer')}
+                    </div>
+                    <div
+                      className="font-mono text-[11px] font-semibold text-rose-700/80 dark:text-rose-300/80 tabular-nums truncate"
+                      dir="ltr"
+                    >
+                      {settings.whishAccountNumber || formatUsd(totals.totalUsd)}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setWhishModalOpen(true)}
+                  className="inline-flex items-center gap-1 rounded-lg bg-rose-600 hover:bg-rose-700 px-3 py-1.5 text-[11px] font-bold text-white whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <QrCode className="h-3.5 w-3.5" />
+                  <span>{lang === 'ar' ? 'عرض QR' : 'Show QR'}</span>
+                </button>
               </div>
             ) : (
               <div className="space-y-2 pt-1 border-t border-slate-200/80 dark:border-slate-800">
@@ -1252,9 +1299,17 @@ export const PosView: React.FC<PosViewProps> = ({
                     : 'bg-teal-700 hover:bg-teal-800'
                 }`}
               >
-                <Printer className="h-4 w-4 shrink-0" />
+                {paymentMethod === 'WHISH' ? (
+                  <QrCode className="h-4 w-4 shrink-0" />
+                ) : (
+                  <Printer className="h-4 w-4 shrink-0" />
+                )}
                 <span>
-                  {paymentMethod === 'WHISH' ? t.payWhishBtn : t.payCashBtn}
+                  {paymentMethod === 'WHISH'
+                    ? lang === 'ar'
+                      ? 'دفع Whish (عرض QR)'
+                      : 'Pay Whish (QR)'
+                    : t.payCashBtn}
                 </span>
               </button>
 
@@ -1537,6 +1592,23 @@ export const PosView: React.FC<PosViewProps> = ({
           </form>
         </div>
       )}
+      <WhishQrModal
+        isOpen={whishModalOpen}
+        language={lang}
+        accountName={settings.whishAccountName}
+        accountNumber={settings.whishAccountNumber}
+        qrImage={settings.whishQrImage}
+        totalUsd={totals.totalUsd}
+        totalLbp={totals.totalLbp}
+        lbpRounding={settings.lbpRounding}
+        storeName={settings.storeName}
+        onClose={() => setWhishModalOpen(false)}
+        onConfirmPaid={completeWhishSale}
+        onGoToSettings={() => {
+          setWhishModalOpen(false);
+          onNavigate('settings');
+        }}
+      />
     </div>
   );
 };

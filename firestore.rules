@@ -85,7 +85,8 @@ service cloud.firestore {
           'ownerId', 'language', 'exchangeRate', 'storeName', 'storePhone',
           'storeAddress', 'receiptFooter', 'paperSize', 'soundEnabled',
           'theme', 'autoPrintOnSale', 'lbpRounding', 'lowStockThreshold',
-          'labelSettings', 'updatedAtMs', 'createdAt', 'updatedAt'
+          'labelSettings', 'whishAccountName', 'whishAccountNumber',
+          'whishQrImage', 'updatedAtMs', 'createdAt', 'updatedAt'
         ])
         && data.ownerId is string && isValidId(data.ownerId) && data.ownerId == userId
         && (data.language == 'ar' || data.language == 'en')
@@ -101,6 +102,9 @@ service cloud.firestore {
         && isValidNumber(data.lbpRounding) && data.lbpRounding >= 0 && data.lbpRounding <= 100000
         && isValidNumber(data.lowStockThreshold) && data.lowStockThreshold >= 0 && data.lowStockThreshold <= 10000
         && isValidLabelSettings(data.labelSettings)
+        && (!('whishAccountName' in data) || (data.whishAccountName is string && data.whishAccountName.size() <= 160))
+        && (!('whishAccountNumber' in data) || (data.whishAccountNumber is string && data.whishAccountNumber.size() <= 200))
+        && (!('whishQrImage' in data) || (data.whishQrImage is string && data.whishQrImage.size() <= 200000))
         && isValidNumber(data.updatedAtMs) && data.updatedAtMs >= 0
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -226,7 +230,8 @@ service cloud.firestore {
           'language', 'exchangeRate', 'storeName', 'storePhone',
           'storeAddress', 'receiptFooter', 'paperSize', 'soundEnabled',
           'theme', 'autoPrintOnSale', 'lbpRounding', 'lowStockThreshold',
-          'labelSettings', 'updatedAtMs', 'updatedAt'
+          'labelSettings', 'whishAccountName', 'whishAccountNumber',
+          'whishQrImage', 'updatedAtMs', 'updatedAt'
         ]);
       allow delete: if isOwner(userId) && isValidId(userId) && isValidId(settingId) && settingId == 'app';
     }

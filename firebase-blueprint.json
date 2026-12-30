@@ -19,6 +19,9 @@
         "lbpRounding": { "type": "number" },
         "lowStockThreshold": { "type": "number" },
         "labelSettings": { "type": "object" },
+        "whishAccountName": { "type": "string", "maxLength": 160 },
+        "whishAccountNumber": { "type": "string", "maxLength": 200 },
+        "whishQrImage": { "type": "string", "maxLength": 200000 },
         "updatedAtMs": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
