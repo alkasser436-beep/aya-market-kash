@@ -10,6 +10,8 @@ import {
 import type { Language, SyncPresence } from '../types';
 import { STRINGS } from '../i18n/translations';
 
+import { getApiBase, isNativePlatform } from '../utils/apiBase';
+
 interface PairMobileModalProps {
   isOpen: boolean;
   roomId: string;
@@ -39,11 +41,18 @@ export const PairMobileModal: React.FC<PairMobileModalProps> = ({
 
   const [lanBaseUrl, setLanBaseUrl] = useState<string>('');
   const [visionReady, setVisionReady] = useState<boolean | null>(null);
+  const isNative = isNativePlatform();
+  const savedApiBase = getApiBase();
 
   useEffect(() => {
     if (!isOpen || typeof window === 'undefined') return;
+    if (isNative && !savedApiBase) {
+      setLanBaseUrl('');
+      setVisionReady(null);
+      return;
+    }
     const host = window.location.hostname;
-    if (host === 'localhost' || host === '127.0.0.1') {
+    if (!isNative && (host === 'localhost' || host === '127.0.0.1')) {
       void fetch('/api/network-info')
         .then((res) => (res.ok ? res.json() : null))
         .then((data: { preferredUrl?: string } | null) => {
@@ -51,7 +60,8 @@ export const PairMobileModal: React.FC<PairMobileModalProps> = ({
         })
         .catch(() => {});
     }
-    void fetch('/api/health', { cache: 'no-store' })
+    const healthUrl = savedApiBase ? `${savedApiBase}/api/health` : '/api/health';
+    void fetch(healthUrl, { cache: 'no-store' })
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { ok?: boolean; visionConfigured?: boolean } | null) => {
         if (data && typeof data.visionConfigured === 'boolean') {
@@ -59,14 +69,17 @@ export const PairMobileModal: React.FC<PairMobileModalProps> = ({
         }
       })
       .catch(() => setVisionReady(null));
-  }, [isOpen]);
+  }, [isOpen, isNative, savedApiBase]);
 
   const effectiveOrigin =
-    lanBaseUrl || (typeof window !== 'undefined' ? window.location.origin : '');
+    savedApiBase ||
+    lanBaseUrl ||
+    (typeof window !== 'undefined' ? window.location.origin : '');
+  const isLocalhostOnNative = isNative && !savedApiBase;
   const mobileUrl = `${effectiveOrigin}/?mode=mobile&room=${roomId}&server=${encodeURIComponent(effectiveOrigin)}`;
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || isLocalhostOnNative) return;
     QRCode.toDataURL(mobileUrl, {
       width: 260,
       margin: 2,
@@ -78,7 +91,7 @@ export const PairMobileModal: React.FC<PairMobileModalProps> = ({
     })
       .then((url) => setQrDataUrl(url))
       .catch(() => setQrDataUrl(''));
-  }, [isOpen, mobileUrl]);
+  }, [isOpen, isLocalhostOnNative, mobileUrl]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -122,6 +135,32 @@ export const PairMobileModal: React.FC<PairMobileModalProps> = ({
         </div>
 
         <div className="p-5 space-y-5">
+          {isLocalhostOnNative ? (
+            <div className="space-y-4">
+              <div className="rounded-xl border border-amber-500/40 bg-amber-50/80 dark:bg-amber-950/30 p-4 text-xs text-amber-900 dark:text-amber-200 leading-relaxed space-y-2">
+                <p className="font-bold text-sm">
+                  {language === 'ar'
+                    ? 'أنت تفتح التطبيق الآن على الموبايل (بدون خادم متصل)'
+                    : 'You are on the phone app without a connected server'}
+                </p>
+                <p>
+                  {language === 'ar'
+                    ? 'رمز QR يجب فتحه من برنامج الكمبيوتر (Windows .exe) أو من رابط التطبيق المنشور على الويب، وليس من داخل تطبيق الهاتف نفسه.'
+                    : 'Open the QR code from the Windows PC app (.exe) or the published web app URL, not from inside the standalone phone app.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenMobilePreview}
+                className="w-full rounded-lg bg-teal-700 py-2.5 text-sm font-semibold text-white hover:bg-teal-800 transition-colors cursor-pointer"
+              >
+                {language === 'ar'
+                  ? 'العودة إلى ماسح الجوال وإدخال رابط الخادم'
+                  : 'Back to Mobile Scanner to connect server'}
+              </button>
+            </div>
+          ) : (
+            <>
           <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed text-center">
             {language === 'ar' ? (
               <>
@@ -249,6 +288,8 @@ export const PairMobileModal: React.FC<PairMobileModalProps> = ({
                 : 'Open Mobile Scanner Preview'}
             </button>
           </div>
+            </>
+          )}
         </div>
       </div>
     </div>

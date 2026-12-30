@@ -380,7 +380,7 @@ export default function App() {
 
   // Subscribe desktop to real-time SSE room
   useEffect(() => {
-    if (!loaded || isMobileMode || !roomId || roomId.length < 4) return;
+    if (!loaded || isMobileMode || isNativePlatform() || !roomId || roomId.length < 4) return;
 
     const es = new EventSource(`/api/sync/stream?room=${encodeURIComponent(roomId)}&role=desktop`);
     es.onopen = () => setSyncConnected(true);
@@ -482,7 +482,7 @@ export default function App() {
 
   // Push Desktop product catalog summary to SSE room so Mobile can match existing items instantly
   useEffect(() => {
-    if (!loaded || isMobileMode || !roomId || roomId.length < 4) return;
+    if (!loaded || isMobileMode || isNativePlatform() || !roomId || roomId.length < 4) return;
     const timer = window.setTimeout(() => {
       const catalog: CatalogProductSummary[] = products.map((p) => ({
         id: p.id,

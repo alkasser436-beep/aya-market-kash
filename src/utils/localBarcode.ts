@@ -81,6 +81,51 @@ export async function detectBarcodeFromCanvas(
   return '';
 }
 
+let cachedQrDetector: NativeBarcodeDetector | null | undefined;
+function getQrDetector(): NativeBarcodeDetector | null {
+  if (cachedQrDetector !== undefined) return cachedQrDetector;
+  if (typeof window !== 'undefined' && typeof window.BarcodeDetector === 'function') {
+    try {
+      cachedQrDetector = new window.BarcodeDetector({ formats: ['qr_code'] });
+      return cachedQrDetector;
+    } catch {
+      cachedQrDetector = null;
+      return null;
+    }
+  }
+  cachedQrDetector = null;
+  return null;
+}
+
+/**
+ * Decodes a QR code from a live camera canvas so the Android APK can pair
+ * with the desktop POS by simply pointing the phone at the PC's QR modal.
+ */
+export async function detectQrFromCanvas(canvas: HTMLCanvasElement): Promise<string> {
+  try {
+    const detector = getQrDetector();
+    if (detector) {
+      try {
+        const results = await detector.detect(canvas);
+        const found = results.find((r) => r.rawValue && r.rawValue.trim().length > 0);
+        if (found?.rawValue) return found.rawValue.trim();
+      } catch {
+        // Fall through to ZXing
+      }
+    }
+    try {
+      const result = getZxingReader().decodeFromCanvas(canvas);
+      const text = result?.getText?.()?.trim() || '';
+      if (text) return text;
+    } catch {
+      // No QR found in frame
+    }
+  } catch {
+    // Ignore errors
+  }
+  return '';
+}
+
 /**
  * Fast local barcode decoding using native BarcodeDetector API with @zxing/browser fallback.
  * Runs fully offline inside the browser in parallel with Gemini Vision.

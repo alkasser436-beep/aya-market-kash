@@ -10,11 +10,13 @@ import {
   Loader2,
   Moon,
   PackageCheck,
+  QrCode,
   RefreshCw,
   Send,
   Sun,
   Upload,
   WifiOff,
+  X,
 } from 'lucide-react';
 import type {
   BarcodeStatus,
@@ -32,6 +34,7 @@ import { formatLbp, formatUsd, getDualPrices } from '../utils/currency';
 import {
   detectBarcodeFromCanvas,
   detectBarcodeLocally,
+  detectQrFromCanvas,
   findCatalogMatch,
 } from '../utils/localBarcode';
 import {
@@ -168,6 +171,10 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
     'idle' | 'checking' | 'ready' | 'no_vision' | 'unreachable'
   >('idle');
   const [nameUnclear, setNameUnclear] = useState(false);
+  const [qrScanOpen, setQrScanOpen] = useState(false);
+  const [qrScanError, setQrScanError] = useState('');
+  const qrVideoRef = useRef<HTMLVideoElement>(null);
+  const qrStreamRef = useRef<MediaStream | null>(null);
 
   // Match detection state
   const [matchedProduct, setMatchedProduct] = useState<CatalogProductSummary | null>(null);
@@ -280,9 +287,122 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
     }
   }, [language]);
 
+  const stopQrScanner = useCallback(() => {
+    if (qrStreamRef.current) {
+      qrStreamRef.current.getTracks().forEach((tr) => tr.stop());
+      qrStreamRef.current = null;
+    }
+    setQrScanOpen(false);
+    setQrScanError('');
+  }, []);
+
   useEffect(() => {
-    return () => stopCamera();
-  }, [stopCamera]);
+    if (!qrScanOpen) return;
+    let cancelled = false;
+    let busy = false;
+    let intervalId: number | null = null;
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+
+    void (async () => {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setQrScanError(
+          language === 'ar'
+            ? 'تعذر فتح الكاميرا لمسح رمز QR. أدخل الرابط يدوياً.'
+            : 'Camera unavailable for QR scan. Please type the URL manually.'
+        );
+        return;
+      }
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' } },
+          audio: false,
+        });
+        if (cancelled) {
+          stream.getTracks().forEach((tr) => tr.stop());
+          return;
+        }
+        qrStreamRef.current = stream;
+        if (qrVideoRef.current) {
+          qrVideoRef.current.setAttribute('playsinline', 'true');
+          qrVideoRef.current.srcObject = stream;
+          void qrVideoRef.current.play().catch(() => {});
+        }
+
+        intervalId = window.setInterval(() => {
+          if (cancelled || busy || !qrVideoRef.current) return;
+          const v = qrVideoRef.current;
+          if (v.readyState < 2 || !v.videoWidth || !v.videoHeight || !ctx) return;
+          busy = true;
+          void (async () => {
+            try {
+              const scale = Math.min(1, 720 / Math.max(v.videoWidth, v.videoHeight));
+              canvas.width = Math.round(v.videoWidth * scale);
+              canvas.height = Math.round(v.videoHeight * scale);
+              ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
+              const raw = await detectQrFromCanvas(canvas);
+              if (!raw || cancelled) return;
+              try {
+                const url = new URL(raw);
+                const nextServer = url.searchParams.get('server') || url.origin;
+                const nextRoom = (url.searchParams.get('room') || '')
+                  .toUpperCase()
+                  .replace(/[^A-Z0-9]/g, '');
+                const cleanServer = setApiBase(nextServer);
+                if (cleanServer) {
+                  setServerUrl(cleanServer);
+                  setServerDraft(cleanServer);
+                }
+                if (nextRoom.length >= 4) {
+                  setRoomId(nextRoom);
+                  setRoomDraft(nextRoom);
+                  try {
+                    localStorage.setItem('raseed_mobile_room', nextRoom);
+                  } catch {
+                    // ignore
+                  }
+                }
+                playScanSuccess(true);
+                stopQrScanner();
+              } catch {
+                const clean = setApiBase(raw);
+                if (clean) {
+                  setServerUrl(clean);
+                  setServerDraft(clean);
+                  playScanSuccess(true);
+                  stopQrScanner();
+                }
+              }
+            } finally {
+              busy = false;
+            }
+          })();
+        }, 220);
+      } catch {
+        setQrScanError(
+          language === 'ar'
+            ? 'يرجى السماح بصلاحية الكاميرا أو إدخال رابط الخادم يدوياً.'
+            : 'Please allow camera permission or enter the server URL manually.'
+        );
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      if (intervalId !== null) window.clearInterval(intervalId);
+      if (qrStreamRef.current) {
+        qrStreamRef.current.getTracks().forEach((tr) => tr.stop());
+        qrStreamRef.current = null;
+      }
+    };
+  }, [qrScanOpen, language, stopQrScanner]);
+
+  useEffect(() => {
+    return () => {
+      stopCamera();
+      stopQrScanner();
+    };
+  }, [stopCamera, stopQrScanner]);
 
   // Flush offline outbox when reconnected
   const flushOutbox = useCallback(async () => {
@@ -1062,12 +1182,18 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
             <span>·</span>
             <span
               className={
-                presence.desktopCount > 0
+                isNative && !serverUrl
+                  ? 'text-slate-500 dark:text-slate-400 font-medium'
+                  : presence.desktopCount > 0
                   ? 'text-emerald-700 dark:text-emerald-400 font-medium'
                   : 'text-amber-700 dark:text-amber-400'
               }
             >
-              {presence.desktopCount > 0
+              {isNative && !serverUrl
+                ? language === 'ar'
+                  ? 'غير مربوط بخادم'
+                  : 'Not linked'
+                : presence.desktopCount > 0
                 ? t.connectedToPc
                 : connected
                 ? t.waitingPc
@@ -1147,6 +1273,62 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
                 {language === 'ar' ? 'حفظ وربط' : 'Save'}
               </button>
             </div>
+            <button
+              type="button"
+              onClick={() => {
+                stopCamera();
+                setQrScanError('');
+                setQrScanOpen(true);
+              }}
+              className="w-full flex items-center justify-center gap-2 rounded-lg border border-teal-600/40 bg-white dark:bg-slate-900 py-2 text-xs font-semibold text-teal-800 dark:text-teal-300 hover:bg-teal-50 dark:hover:bg-teal-950/50 cursor-pointer"
+            >
+              <QrCode className="h-4 w-4 shrink-0" />
+              <span>
+                {language === 'ar'
+                  ? 'مسح رمز QR من شاشة الكمبيوتر (ربط تلقائي)'
+                  : 'Scan PC QR code (auto-connect)'}
+              </span>
+            </button>
+            {qrScanOpen && (
+              <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
+                <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-[#121A24] overflow-hidden shadow-2xl border border-slate-200 dark:border-slate-700">
+                  <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200 dark:border-slate-800">
+                    <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                      {language === 'ar' ? 'امسح رمز QR من الكمبيوتر' : 'Scan PC QR Code'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={stopQrScanner}
+                      className="rounded-lg p-1 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+                  <div className="p-4 space-y-3">
+                    <div className="relative overflow-hidden rounded-xl bg-black aspect-square">
+                      <video
+                        ref={qrVideoRef}
+                        playsInline
+                        muted
+                        className="h-full w-full object-cover"
+                      />
+                      <div className="pointer-events-none absolute inset-8 rounded-xl border-2 border-teal-400/90" />
+                    </div>
+                    {qrScanError ? (
+                      <p className="text-xs text-red-600 dark:text-red-400 text-center">
+                        {qrScanError}
+                      </p>
+                    ) : (
+                      <p className="text-xs text-slate-600 dark:text-slate-300 text-center">
+                        {language === 'ar'
+                          ? 'وجّه الكاميرا نحو رمز QR الظاهر على شاشة الكمبيوتر أو رابط الويب المنشور.'
+                          : 'Point camera at the QR code on the PC app or published web app.'}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
           </form>
         )}
 
