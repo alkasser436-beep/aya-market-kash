@@ -69,7 +69,8 @@ app.get('/api/network-info', (_req, res) => {
 
 app.post('/api/vision/scan-product', async (req, res) => {
   try {
-    const { imageBase64, mimeType } = req.body ?? {};
+    const { imageBase64, mimeType, deepRead } = req.body ?? {};
+    const useDeepRead = Boolean(deepRead);
 
     if (!imageBase64 || typeof imageBase64 !== 'string') {
       res.status(400).json({ error: 'يرجى إرسال صورة صالحة للمنتج.' });
@@ -99,67 +100,115 @@ app.post('/api/vision/scan-product', async (req, res) => {
       return;
     }
 
-    const prompt = [
-      'استخرج بيانات عبوة المنتج كـ JSON فقط:',
-      'barcode (أرقام فقط إن وضح تماماً وإلا ""), name (اسم المادة والعلامة التجارية), size (الوزن/الحجم مثل 200غ أو 1كغ), flavor (اختياري فقط إن وجدت نكهة فعلية وإلا ""), category (من: مشروبات وعصائر، سناكس وشيبس، ألبان وأجبان، مواد غذائية، معلبات، حلويات وبسكويت، منظفات وعناية، مخبوزات، مجمدات، أخرى), details (سطر مختصر جداً مثل تحميص وسط أو بلد المنشأ).',
+    const systemInstruction = [
+      'أنت خبير دقيق جداً في قراءة عبوات منتجات السوبرماركت العربية والعالمية (OCR + التعرّف البصري على المنتجات).',
+      'قد تكون الصورة مهزوزة جزئياً، مظلمة، بزاوية مائلة، على غلاف لامع أو منحني، أو ذات خط صغير ومنخفض التباين.',
+      'افحص الصورة بعناية فائقة واقرأ كل حرف ورقم ممكن بالعربية والإنجليزية والفرنسية من الواجهة والجوانب والخطوط الصغيرة.',
+      'استعن بالشعار وألوان وتصميم العبوة المألوفة لتصحيح الحروف المتضررة جزئياً أو غير الواضحة في الاسم والعلامة التجارية.',
+      'أرجع JSON مطابق للمخطط فقط دون أي شرح إضافي.',
     ].join(' ');
 
-    const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
-      input: [
-        {
-          type: 'image',
-          mime_type: normalizedMime,
-          data: rawBase64,
-        },
-        {
-          type: 'text',
-          text: prompt,
-        },
-      ],
-      system_instruction: 'أرجع JSON سريع ومختصر ودقيق بدون تخمين.',
-      generation_config: {
-        thinking_level: 'low',
-      },
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: {
-          type: 'object',
-          properties: {
-            barcode: { type: 'string' },
-            name: { type: 'string' },
-            size: { type: 'string' },
-            flavor: { type: 'string' },
-            category: { type: 'string' },
-            details: { type: 'string' },
-          },
-          required: ['barcode', 'name', 'size', 'flavor', 'category', 'details'],
-        },
-      },
-      store: false,
-    });
+    const prompt = [
+      'استخرج كل تفاصيل المنتج من الصورة بأقصى دقة حتى لو كانت الصورة غير واضحة تماماً أو بها انعكاس أو اهتزاز:',
+      '- barcode: أرقام الباركود أسفل الخطوط إن أمكن قراءتها بوضوح (أرقام فقط، 6 أرقام على الأقل) وإلا "".',
+      '- name: الاسم الكامل للمنتج مع العلامة التجارية بالعربية (وممكن ذكر العلامة الأصلية إن لزم)، مثال: "قهوة نجار كلاسيك" أو "شيبس ماستر" أو "حليب المراعي كامل الدسم". لا تترك name فارغاً طالما يمكن التعرّف على نوع أو علامة العبوة.',
+      '- size: الوزن أو الحجم أو السعة أو عدد القطع كما يظهر بالعبوة (مثل: "200غ"، "1كغ"، "330مل"، "1.5لتر"، "12 قطعة") حتى لو كان بخط صغير في الزوايا أو أسفل العبوة، وإلا "".',
+      '- flavor: النكهة فقط إن كانت المادة ذات نكهة محددة (مثل: ملح وخل، مانجو، شوكولا، فانيليا). اتركها "" للمواد التي ليس لها نكهة (مثل القهوة السادة، الزيت، السكر، الأرز، الطحين، الماء، الحليب السادة).',
+      '- category: اختر الأقرب من: مشروبات وعصائر، سناكس وشيبس، ألبان وأجبان، مواد غذائية، معلبات، حلويات وبسكويت، منظفات وعناية، مخبوزات، مجمدات، أخرى.',
+      '- details: تفاصيل مختصرة ومفيدة مقروءة من العبوة (مثل: تحميص وسط، خالي من السكر، قليل الدسم، سريع التحضير، بلد المنشأ، النوع، عدد الحصص أو أي ميزة واضحة).',
+    ].join('\n');
 
-    const rawText = interaction.output_text?.trim() || '{}';
-    let parsed: {
-      name?: string;
-      flavor?: string;
-      size?: string;
-      barcode?: string;
-      category?: string;
-      details?: string;
-      notes?: string;
+    const callVisionModel = async (
+      model: 'gemini-3.5-flash-lite' | 'gemini-helium',
+      thinkingLevel: 'minimal' | 'low'
+    ) => {
+      const interaction = await ai.interactions.create({
+        model,
+        input: [
+          {
+            type: 'image',
+            mime_type: normalizedMime,
+            data: rawBase64,
+          },
+          {
+            type: 'text',
+            text: prompt,
+          },
+        ],
+        system_instruction: systemInstruction,
+        generation_config: {
+          thinking_level: thinkingLevel,
+        },
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              barcode: { type: 'string' },
+              name: { type: 'string' },
+              size: { type: 'string' },
+              flavor: { type: 'string' },
+              category: { type: 'string' },
+              details: { type: 'string' },
+            },
+            required: ['barcode', 'name', 'size', 'flavor', 'category', 'details'],
+          },
+        },
+        store: false,
+      });
+
+      const rawText = (interaction.output_text || '').trim();
+      const cleanedText = rawText
+        .replace(/^```(?:json)?\s*/i, '')
+        .replace(/\s*```$/i, '')
+        .trim();
+
+      let parsedObj: {
+        name?: string;
+        flavor?: string;
+        size?: string;
+        barcode?: string;
+        category?: string;
+        details?: string;
+        notes?: string;
+      } | null = null;
+
+      if (cleanedText) {
+        try {
+          parsedObj = JSON.parse(cleanedText);
+        } catch {
+          const jsonMatch = cleanedText.match(/\{[\s\S]*\}/);
+          if (jsonMatch) {
+            parsedObj = JSON.parse(jsonMatch[0]);
+          }
+        }
+      }
+      return parsedObj;
     };
 
-    try {
-      parsed = JSON.parse(rawText);
-    } catch {
-      const jsonMatch = rawText.match(/\{[\s\S]*\}/);
-      if (!jsonMatch) {
-        res.status(502).json({ error: 'تعذر قراءة استجابة تحليل الصورة. يرجى المحاولة بصورة أوضح.' });
-        return;
+    let parsed = await callVisionModel(
+      'gemini-3.5-flash-lite',
+      useDeepRead ? 'low' : 'minimal'
+    );
+
+    // If first fast pass returned no name (or user requested deep read and name is still empty),
+    // try one gentle fallback pass with gemini-helium (ignoring quota errors if free-tier cap hit)
+    if (!parsed || !parsed.name || !parsed.name.trim()) {
+      try {
+        const retryParsed = await callVisionModel('gemini-helium', 'low');
+        if (retryParsed && (retryParsed.name?.trim() || retryParsed.details?.trim())) {
+          parsed = retryParsed;
+        }
+      } catch (fallbackErr: unknown) {
+        const fMsg = fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr);
+        console.warn('[Vision Fallback skipped]:', fMsg.slice(0, 140));
       }
-      parsed = JSON.parse(jsonMatch[0]);
+    }
+
+    if (!parsed) {
+      res.status(502).json({ error: 'تعذر قراءة استجابة تحليل الصورة. يرجى المحاولة بصورة أوضح.' });
+      return;
     }
 
     const cleanBarcode = typeof parsed.barcode === 'string'

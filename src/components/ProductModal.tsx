@@ -24,6 +24,7 @@ import {
 import { localizeCategory, STRINGS } from '../i18n/translations';
 import { formatLbp, formatUsd, getDualPrices } from '../utils/currency';
 import { generateUniqueBarcode, generateUniquePlu, normalizePluCode, roundQty3 } from '../utils/barcode';
+import { captureAndEnhanceVideoFrame, enhanceImageDataUrl } from '../utils/imageEnhance';
 import { BarcodeSvg } from './BarcodeSvg';
 
 interface ProductModalProps {
@@ -43,36 +44,6 @@ interface ProductModalProps {
   onSavePendingScan: (imageBase64: string, mimeType: string, note?: string) => Promise<void>;
 }
 
-function compressImageDataUrl(dataUrl: string, maxDim: number = 1024): Promise<{ base64: string; mimeType: string }> {
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.onload = () => {
-      let { width, height } = img;
-      if (width > maxDim || height > maxDim) {
-        if (width >= height) {
-          height = Math.round((height * maxDim) / width);
-          width = maxDim;
-        } else {
-          width = Math.round((width * maxDim) / height);
-          height = maxDim;
-        }
-      }
-      const canvas = document.createElement('canvas');
-      canvas.width = width;
-      canvas.height = height;
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        ctx.drawImage(img, 0, 0, width, height);
-        const compressed = canvas.toDataURL('image/jpeg', 0.84);
-        resolve({ base64: compressed, mimeType: 'image/jpeg' });
-        return;
-      }
-      resolve({ base64: dataUrl, mimeType: 'image/jpeg' });
-    };
-    img.onerror = () => resolve({ base64: dataUrl, mimeType: 'image/jpeg' });
-    img.src = dataUrl;
-  });
-}
 
 export const ProductModal: React.FC<ProductModalProps> = ({
   isOpen,
@@ -131,6 +102,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
   const stockInputRef = useRef<HTMLInputElement>(null);
+  const lastRawDataUrlRef = useRef<string | null>(null);
 
   const stopCamera = () => {
     if (streamRef.current) {
@@ -151,6 +123,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({
     setVisionSuccess('');
     setCameraError('');
     setQueuedNotice(false);
+    lastRawDataUrlRef.current = null;
     setPreviewDataUrl(null);
     stopCamera();
 
@@ -273,21 +246,18 @@ export const ProductModal: React.FC<ProductModalProps> = ({
   const captureSnapshot = async () => {
     const video = videoRef.current;
     if (!video) return;
-    const canvas = document.createElement('canvas');
-    const vw = video.videoWidth || 1024;
-    const vh = video.videoHeight || 768;
-    const scale = Math.min(1, 1024 / Math.max(vw, vh));
-    canvas.width = Math.round(vw * scale);
-    canvas.height = Math.round(vh * scale);
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+    const captured = captureAndEnhanceVideoFrame(video, {
+      maxDim: 1280,
+      quality: 0.86,
+      strong: false,
+    });
+    if (!captured) return;
+    lastRawDataUrlRef.current = captured.rawBase64;
     stopCamera();
-    setPreviewDataUrl(dataUrl);
-    setPreviewMime('image/jpeg');
+    setPreviewDataUrl(captured.enhancedBase64);
+    setPreviewMime(captured.mimeType);
     if (isOnline) {
-      await analyzeImage(dataUrl, 'image/jpeg');
+      await analyzeImage(captured.enhancedBase64, captured.mimeType, false);
     } else {
       setVisionError(
         lang === 'ar'
@@ -314,11 +284,16 @@ export const ProductModal: React.FC<ProductModalProps> = ({
     const reader = new FileReader();
     reader.onload = async () => {
       const rawUrl = String(reader.result || '');
-      const { base64, mimeType } = await compressImageDataUrl(rawUrl, 1024);
+      lastRawDataUrlRef.current = rawUrl;
+      const { base64, mimeType } = await enhanceImageDataUrl(rawUrl, {
+        maxDim: 1280,
+        quality: 0.86,
+        strong: false,
+      });
       setPreviewDataUrl(base64);
       setPreviewMime(mimeType);
       if (isOnline) {
-        await analyzeImage(base64, mimeType);
+        await analyzeImage(base64, mimeType, false);
       } else {
         setVisionError(
           lang === 'ar'
@@ -330,7 +305,11 @@ export const ProductModal: React.FC<ProductModalProps> = ({
     reader.readAsDataURL(file);
   };
 
-  const analyzeImage = async (dataUrl: string, mimeType: string) => {
+  const analyzeImage = async (
+    dataUrl: string,
+    mimeType: string,
+    deepRead: boolean = false
+  ) => {
     setAnalyzing(true);
     setVisionError('');
     setVisionSuccess('');
@@ -340,7 +319,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({
       const res = await fetch('/api/vision/scan-product', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ imageBase64: dataUrl, mimeType }),
+        body: JSON.stringify({ imageBase64: dataUrl, mimeType, deepRead }),
       });
 
       const payload = (await res.json()) as Partial<VisionProductResult> & { error?: string };
@@ -372,15 +351,23 @@ export const ProductModal: React.FC<ProductModalProps> = ({
         payload.barcode ? `${lang === 'ar' ? 'الباركود' : 'Barcode'}: ${payload.barcode}` : '',
       ].filter(Boolean);
 
-      setVisionSuccess(
-        parts.length > 0
-          ? lang === 'ar'
-            ? `تمت قراءة العبوة بنجاح (${parts.join(' · ')}). أكمل الكمية والسعر ثم اضغط Enter.`
-            : `Package scanned (${parts.join(' · ')}). Complete quantity & price, then press Enter.`
-          : lang === 'ar'
-          ? 'تم تحليل الصورة. يرجى مراجعة الحقول وإكمال الكمية والسعر.'
-          : 'Image analyzed. Please review fields and fill in quantity & price.'
-      );
+      if (!payload.name?.trim()) {
+        setVisionError(
+          lang === 'ar'
+            ? 'لم يُقرأ اسم المنتج تلقائياً من الصورة. قرّب الصورة من الاسم أو اضغط «تحليل أعمق».'
+            : 'Could not read product name from image. Move closer to the label or click Deep Re-analyze.'
+        );
+      } else {
+        setVisionSuccess(
+          parts.length > 0
+            ? lang === 'ar'
+              ? `تمت قراءة العبوة بنجاح (${parts.join(' · ')}). أكمل الكمية والسعر ثم اضغط Enter.`
+              : `Package scanned (${parts.join(' · ')}). Complete quantity & price, then press Enter.`
+            : lang === 'ar'
+            ? 'تم تحليل الصورة. يرجى مراجعة الحقول وإكمال الكمية والسعر.'
+            : 'Image analyzed. Please review fields and fill in quantity & price.'
+        );
+      }
 
       // Move cursor directly to stock quantity field for rapid data entry!
       window.setTimeout(() => {
@@ -674,11 +661,21 @@ export const ProductModal: React.FC<ProductModalProps> = ({
                       {previewDataUrl && isOnline && !analyzing && (
                         <button
                           type="button"
-                          onClick={() => void analyzeImage(previewDataUrl, previewMime)}
+                          onClick={async () => {
+                            const source = lastRawDataUrlRef.current || previewDataUrl;
+                            const enhanced = await enhanceImageDataUrl(source, {
+                              maxDim: 1440,
+                              quality: 0.9,
+                              strong: true,
+                            });
+                            setPreviewDataUrl(enhanced.base64);
+                            setPreviewMime(enhanced.mimeType);
+                            await analyzeImage(enhanced.base64, enhanced.mimeType, true);
+                          }}
                           className="flex items-center gap-1.5 rounded-lg bg-teal-700 px-3 py-2 text-xs font-medium text-white hover:bg-teal-800 cursor-pointer"
                         >
                           <ScanLine className="h-3.5 w-3.5" />
-                          <span>{lang === 'ar' ? 'إعادة التحليل' : 'Re-analyze'}</span>
+                          <span>{lang === 'ar' ? 'تحليل أعمق' : 'Deep Re-analyze'}</span>
                         </button>
                       )}
                     </div>

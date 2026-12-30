@@ -34,6 +34,12 @@ import {
   detectBarcodeLocally,
   findCatalogMatch,
 } from '../utils/localBarcode';
+import {
+  captureAndEnhanceVideoFrame,
+  computeFrameSharpness,
+  enhanceImageDataUrl,
+  enhanceImageFile,
+} from '../utils/imageEnhance';
 import { playScanError, playScanSuccess } from '../utils/sound';
 import { BarcodeSvg } from './BarcodeSvg';
 
@@ -104,38 +110,6 @@ function saveCachedCatalog(roomId: string, items: CatalogProductSummary[]) {
   }
 }
 
-function compressImageDataUrl(
-  dataUrl: string,
-  maxDim: number = 1100
-): Promise<{ base64: string; mimeType: string }> {
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.onload = () => {
-      let { width, height } = img;
-      if (width > maxDim || height > maxDim) {
-        if (width >= height) {
-          height = Math.round((height * maxDim) / width);
-          width = maxDim;
-        } else {
-          width = Math.round((width * maxDim) / height);
-          height = maxDim;
-        }
-      }
-      const canvas = document.createElement('canvas');
-      canvas.width = width;
-      canvas.height = height;
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        ctx.drawImage(img, 0, 0, width, height);
-        resolve({ base64: canvas.toDataURL('image/jpeg', 0.72), mimeType: 'image/jpeg' });
-        return;
-      }
-      resolve({ base64: dataUrl, mimeType: 'image/jpeg' });
-    };
-    img.onerror = () => resolve({ base64: dataUrl, mimeType: 'image/jpeg' });
-    img.src = dataUrl;
-  });
-}
 
 export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
   initialRoomId,
@@ -190,6 +164,9 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
   const [visionNote, setVisionNote] = useState('');
   const [visionError, setVisionError] = useState('');
   const [visionConfigured, setVisionConfigured] = useState<boolean | null>(null);
+  const [serverStatus, setServerStatus] = useState<
+    'idle' | 'checking' | 'ready' | 'no_vision' | 'unreachable'
+  >('idle');
   const [nameUnclear, setNameUnclear] = useState(false);
 
   // Match detection state
@@ -228,6 +205,8 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
   const prevFrameRef = useRef<Uint8Array | null>(null);
   const steadyTicksRef = useRef(0);
   const scanTickRef = useRef(0);
+  const lastRawDataUrlRef = useRef<string | null>(null);
+  const bestSharpnessRef = useRef(0);
 
   const stopCamera = useCallback(() => {
     if (streamRef.current) {
@@ -257,18 +236,36 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
     }
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: { ideal: 'environment' },
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
-        },
-        audio: false,
-      });
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: { ideal: 'environment' },
+            width: { ideal: 1920 },
+            height: { ideal: 1080 },
+          },
+          audio: false,
+        });
+      } catch {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' } },
+          audio: false,
+        });
+      }
+      const videoTrack = stream.getVideoTracks()[0];
+      if (videoTrack && typeof videoTrack.applyConstraints === 'function') {
+        void videoTrack
+          .applyConstraints({
+            advanced: [{ focusMode: 'continuous' } as MediaTrackConstraintSet],
+          })
+          .catch(() => {});
+      }
       streamRef.current = stream;
       setCameraActive(true);
       window.setTimeout(() => {
         if (videoRef.current) {
+          videoRef.current.setAttribute('playsinline', 'true');
+          videoRef.current.setAttribute('webkit-playsinline', 'true');
           videoRef.current.srcObject = stream;
           void videoRef.current.play().catch(() => {});
         }
@@ -407,14 +404,37 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
     pollOnce();
     const pollTimer = window.setInterval(pollOnce, 1500);
 
-    void fetch(apiUrl('/api/health', serverUrl), { cache: 'no-store' })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { ok?: boolean; visionConfigured?: boolean } | null) => {
-        if (data && typeof data.visionConfigured === 'boolean') {
-          setVisionConfigured(data.visionConfigured);
-        }
-      })
-      .catch(() => setVisionConfigured(false));
+    const checkHealth = () => {
+      setServerStatus('checking');
+      void fetch(apiUrl('/api/health', serverUrl), { cache: 'no-store' })
+        .then(async (res) => {
+          const ct = res.headers.get('content-type') || '';
+          if (!res.ok || !ct.includes('application/json')) {
+            setServerStatus('unreachable');
+            setVisionConfigured(null);
+            return;
+          }
+          const data = (await res.json()) as { ok?: boolean; visionConfigured?: boolean } | null;
+          if (!data || !data.ok) {
+            setServerStatus('unreachable');
+            setVisionConfigured(null);
+            return;
+          }
+          if (data.visionConfigured) {
+            setVisionConfigured(true);
+            setServerStatus('ready');
+          } else {
+            setVisionConfigured(false);
+            setServerStatus('no_vision');
+          }
+        })
+        .catch(() => {
+          setServerStatus('unreachable');
+          setVisionConfigured(null);
+        });
+    };
+
+    checkHealth();
 
     return () => {
       window.clearInterval(pollTimer);
@@ -450,7 +470,12 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
   );
 
   const analyzeImage = useCallback(
-    async (dataUrl: string, mimeType: string, preDetectedBarcode?: string) => {
+    async (
+      dataUrl: string,
+      mimeType: string,
+      preDetectedBarcode?: string,
+      deepRead: boolean = false
+    ) => {
       setVisionError('');
       setVisionNote('');
       setMatchedProduct(null);
@@ -458,7 +483,7 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
       setNameUnclear(false);
 
       // FAST PATH: If live camera already read a barcode that exists in Desktop catalog, match instantly (0ms wait)!
-      if (preDetectedBarcode) {
+      if (preDetectedBarcode && !deepRead) {
         setBarcode(preDetectedBarcode);
         setBarcodeStatus('verified');
         const instantHit = findCatalogMatch(catalog, { barcode: preDetectedBarcode });
@@ -482,7 +507,7 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
 
       setAnalyzing(true);
       const controller = new AbortController();
-      const timeoutId = window.setTimeout(() => controller.abort(), 20000);
+      const timeoutId = window.setTimeout(() => controller.abort(), 30000);
 
       try {
         // Run fast local barcode decode (if not already read live) in parallel with Gemini Vision
@@ -506,7 +531,7 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
             : fetch(apiUrl('/api/vision/scan-product', serverUrl), {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ imageBase64: dataUrl, mimeType }),
+                body: JSON.stringify({ imageBase64: dataUrl, mimeType, deepRead }),
                 signal: controller.signal,
               })
                 .then(async (res) => {
@@ -608,15 +633,20 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
               : 'Could not auto-read product details. Enter them manually or retry.';
           setVisionError(`${prefix}${visionPayload.json.error || fallbackMsg}`);
           playScanError(true);
+        } else if (!resolvedName) {
+          setVisionError(
+            language === 'ar'
+              ? resolvedBarcode
+                ? 'تمت قراءة الباركود فقط ولم يظهر الاسم بوضوح — قرّب الكاميرا من الاسم أو اضغط «قراءة أعمق».'
+                : 'لم يُقرأ اسم المنتج من الصورة — قرّب الكاميرا من الاسم أو اضغط «قراءة أعمق».'
+              : 'Product name could not be read — move closer to the label or tap Deep re-read.'
+          );
+          playScanError(true);
         } else {
           setVisionNote(
             resolvedBarcode
               ? language === 'ar'
-                ? localBarcode || preDetectedBarcode
-                  ? 'تمت قراءة الباركود وبيانات العبوة بنجاح.'
-                  : 'تم استخراج البيانات والباركود بنجاح.'
-                : localBarcode || preDetectedBarcode
-                ? 'Barcode and package details extracted.'
+                ? 'تم استخراج البيانات والباركود بنجاح.'
                 : 'Barcode and package details extracted.'
               : language === 'ar'
               ? 'تمت قراءة بيانات العبوة (لم يظهر باركود في الصورة).'
@@ -657,19 +687,16 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
       if (!video || autoCapturingRef.current) return;
       autoCapturingRef.current = true;
       try {
-        const vw = video.videoWidth || 768;
-        const vh = video.videoHeight || 576;
-        const scale = Math.min(1, 768 / Math.max(vw, vh));
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.round(vw * scale);
-        canvas.height = Math.round(vh * scale);
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return;
-        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
+        const captured = captureAndEnhanceVideoFrame(video, {
+          maxDim: 1280,
+          quality: 0.86,
+          strong: false,
+        });
+        if (!captured) return;
+        lastRawDataUrlRef.current = captured.rawBase64;
         stopCamera();
-        setPreviewUrl(dataUrl);
-        await analyzeImage(dataUrl, 'image/jpeg', preDetectedBarcode);
+        setPreviewUrl(captured.enhancedBase64);
+        await analyzeImage(captured.enhancedBase64, captured.mimeType, preDetectedBarcode, false);
       } finally {
         autoCapturingRef.current = false;
       }
@@ -677,21 +704,24 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
     [stopCamera, analyzeImage]
   );
 
-  // Live Auto-Capture Loop: instant barcode lock OR steady-frame auto-shutter
+  // Live Auto-Capture Loop: instant barcode lock OR sharp steady-frame auto-shutter
   useEffect(() => {
     if (!cameraActive || !autoCapture) {
       setAutoProgress(0);
       setAutoStatus('scanning');
       prevFrameRef.current = null;
       steadyTicksRef.current = 0;
+      bestSharpnessRef.current = 0;
       return;
     }
 
     let cancelled = false;
     let busy = false;
+    const sampleW = 64;
+    const sampleH = 48;
     const sampleCanvas = document.createElement('canvas');
-    sampleCanvas.width = 48;
-    sampleCanvas.height = 36;
+    sampleCanvas.width = sampleW;
+    sampleCanvas.height = sampleH;
     const sampleCtx = sampleCanvas.getContext('2d', { willReadFrequently: true });
 
     const detectCanvas = document.createElement('canvas');
@@ -708,7 +738,7 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
       void (async () => {
         try {
           // 1. Check live frame for barcode (native BarcodeDetector every tick, ZXing every 2nd tick)
-          const dScale = Math.min(1, 720 / Math.max(video.videoWidth, video.videoHeight));
+          const dScale = Math.min(1, 960 / Math.max(video.videoWidth, video.videoHeight));
           detectCanvas.width = Math.round(video.videoWidth * dScale);
           detectCanvas.height = Math.round(video.videoHeight * dScale);
           if (detectCtx) {
@@ -726,11 +756,11 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
             }
           }
 
-          // 2. Steady-frame auto-capture when aimed at a package (even without visible barcode)
+          // 2. Sharp steady-frame auto-capture when aimed at a package (even without visible barcode)
           if (sampleCtx) {
-            sampleCtx.drawImage(video, 0, 0, 48, 36);
-            const data = sampleCtx.getImageData(0, 0, 48, 36).data;
-            const total = 48 * 36;
+            sampleCtx.drawImage(video, 0, 0, sampleW, sampleH);
+            const data = sampleCtx.getImageData(0, 0, sampleW, sampleH).data;
+            const total = sampleW * sampleH;
             const gray = new Uint8Array(total);
             let sum = 0;
             for (let i = 0; i < total; i++) {
@@ -747,9 +777,10 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
               variance += d * d;
             }
             const stdDev = Math.sqrt(variance / total);
+            const sharpness = computeFrameSharpness(gray, sampleW, sampleH);
 
             let diff = 99;
-            if (prevFrameRef.current) {
+            if (prevFrameRef.current && prevFrameRef.current.length === total) {
               let diffSum = 0;
               for (let i = 0; i < total; i++) {
                 diffSum += Math.abs(gray[i] - prevFrameRef.current[i]);
@@ -758,19 +789,24 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
             }
             prevFrameRef.current = gray;
 
-            // Require lit frame with real visual detail held steady (~0.55s)
-            if (mean > 24 && stdDev > 16 && diff < 16) {
+            // Require lit, steady frame (rejects hand shake motion blur)
+            if (mean > 22 && stdDev > 15 && diff < 11) {
               steadyTicksRef.current += 1;
-              const pct = Math.min(100, Math.round((steadyTicksRef.current / 3) * 100));
+              if (sharpness > bestSharpnessRef.current) {
+                bestSharpnessRef.current = sharpness;
+              }
+              const requiredTicks = sharpness >= bestSharpnessRef.current * 0.85 ? 3 : 4;
+              const pct = Math.min(100, Math.round((steadyTicksRef.current / requiredTicks) * 100));
               setAutoStatus('holding');
               setAutoProgress(pct);
-              if (steadyTicksRef.current >= 3 && !cancelled) {
+              if (steadyTicksRef.current >= requiredTicks && !cancelled) {
                 setAutoStatus('detected');
                 await captureSnapshot();
                 return;
               }
             } else {
               steadyTicksRef.current = 0;
+              bestSharpnessRef.current = 0;
               setAutoStatus('scanning');
               setAutoProgress(0);
             }
@@ -787,19 +823,33 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
     };
   }, [cameraActive, autoCapture, captureSnapshot]);
 
+  const handleDeepRetry = useCallback(async () => {
+    const source = lastRawDataUrlRef.current || previewUrl;
+    if (!source) return;
+    const enhanced = await enhanceImageDataUrl(source, {
+      maxDim: 1440,
+      quality: 0.9,
+      strong: true,
+    });
+    setPreviewUrl(enhanced.base64);
+    await analyzeImage(enhanced.base64, enhanced.mimeType, barcode || undefined, true);
+  }, [previewUrl, barcode, analyzeImage]);
+
   const handleFileChange = async (file: File) => {
     if (!file.type.startsWith('image/')) return;
     stopCamera();
-    const reader = new FileReader();
-    reader.onload = async () => {
-      const { base64, mimeType } = await compressImageDataUrl(String(reader.result || ''), 768);
-      setPreviewUrl(base64);
-      await analyzeImage(base64, mimeType);
-    };
-    reader.readAsDataURL(file);
+    const { base64, mimeType, rawDataUrl } = await enhanceImageFile(file, {
+      maxDim: 1280,
+      quality: 0.86,
+      strong: false,
+    });
+    lastRawDataUrlRef.current = rawDataUrl;
+    setPreviewUrl(base64);
+    await analyzeImage(base64, mimeType, undefined, false);
   };
 
   const resetFormAndReopenCamera = () => {
+    lastRawDataUrlRef.current = null;
     setPreviewUrl(null);
     setName('');
     setFlavor('');
@@ -1067,13 +1117,20 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
               const clean = setApiBase(serverDraft);
               if (clean) setServerUrl(clean);
             }}
-            className="rounded-xl border border-teal-500/40 bg-teal-50/70 dark:bg-teal-950/30 p-3.5 space-y-2"
+            className="rounded-xl border border-teal-500/40 bg-teal-50/70 dark:bg-teal-950/30 p-3.5 space-y-2.5"
           >
-            <p className="text-xs font-semibold text-teal-900 dark:text-teal-200">
-              {language === 'ar'
-                ? 'أدخل عنوان الكمبيوتر على شبكة Wi-Fi (مثال: http://192.168.1.25:3000)'
-                : 'Enter your PC Wi-Fi address (e.g. http://192.168.1.25:3000)'}
-            </p>
+            <div className="space-y-1">
+              <p className="text-xs font-bold text-teal-900 dark:text-teal-200">
+                {language === 'ar'
+                  ? 'اربط تطبيق الموبايل بالخادم ليعمل مثل المعاينة تماماً'
+                  : 'Connect mobile app to server to work just like Preview'}
+              </p>
+              <p className="text-[11px] text-teal-800/80 dark:text-teal-300/80 leading-relaxed">
+                {language === 'ar'
+                  ? 'أدخل عنوان الكمبيوتر على Wi-Fi (مثال: http://192.168.1.25:3000) أو رابط التطبيق المنشور (https://...) ليتم قراءة اسم وتفاصيل المنتج تلقائياً.'
+                  : 'Enter your PC Wi-Fi URL (e.g. http://192.168.1.25:3000) or your published app URL (https://...) for automatic AI product reading.'}
+              </p>
+            </div>
             <div className="flex items-center gap-2">
               <input
                 type="text"
@@ -1087,35 +1144,65 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
                 type="submit"
                 className="rounded-lg bg-teal-700 px-3 py-2 text-xs font-semibold text-white whitespace-nowrap cursor-pointer"
               >
-                {language === 'ar' ? 'حفظ' : 'Save'}
+                {language === 'ar' ? 'حفظ وربط' : 'Save'}
               </button>
             </div>
           </form>
         )}
 
         {isNative && serverUrl && (
-          <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121A24] px-3 py-1.5 text-[11px]">
-            <div className="min-w-0 flex items-center gap-2">
+          <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121A24] px-3 py-2 text-[11px] space-y-1">
+            <div className="flex items-center justify-between gap-2">
               <span className="font-mono text-slate-600 dark:text-slate-300 truncate" dir="ltr">
                 {serverUrl}
               </span>
-              {visionConfigured === false && (
-                <span className="text-amber-700 dark:text-amber-400 font-medium shrink-0">
-                  {language === 'ar' ? '· تحليل الصور غير مفعّل' : '· Vision off'}
-                </span>
-              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setServerDraft(serverUrl);
+                  setApiBase('');
+                  setServerUrl('');
+                  setServerStatus('idle');
+                  setVisionConfigured(null);
+                }}
+                className="text-teal-700 dark:text-teal-400 font-semibold shrink-0 cursor-pointer"
+              >
+                {language === 'ar' ? 'تغيير' : 'Change'}
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                setServerDraft(serverUrl);
-                setApiBase('');
-                setServerUrl('');
-              }}
-              className="text-teal-700 dark:text-teal-400 font-semibold shrink-0 cursor-pointer"
+            <p
+              className={`font-medium leading-snug ${
+                serverStatus === 'ready'
+                  ? 'text-emerald-700 dark:text-emerald-400'
+                  : serverStatus === 'no_vision'
+                  ? 'text-amber-700 dark:text-amber-400'
+                  : serverStatus === 'unreachable'
+                  ? 'text-red-600 dark:text-red-400'
+                  : 'text-slate-500 dark:text-slate-400'
+              }`}
             >
-              {language === 'ar' ? 'تغيير' : 'Change'}
-            </button>
+              {serverStatus === 'ready'
+                ? language === 'ar'
+                  ? 'متصل — قراءة الاسم وتفاصيل الصورة مفعّلة ✓'
+                  : 'Connected — AI name & detail reading active ✓'
+                : serverStatus === 'no_vision'
+                ? language === 'ar'
+                  ? 'متصل، لكن تحليل الصور غير مفعّل على الخادم (أضف GEMINI_API_KEY في .env على الكمبيوتر).'
+                  : 'Connected, but Vision is off on server (add GEMINI_API_KEY to PC .env).'
+                : serverStatus === 'unreachable'
+                ? language === 'ar'
+                  ? 'تعذر الوصول للخادم — تأكد من نفس شبكة Wi-Fi وأن برنامج الكمبيوتر مفتوح (المنفذ 3000).'
+                  : 'Cannot reach server — check same Wi-Fi and that PC app is open (port 3000).'
+                : serverStatus === 'checking'
+                ? language === 'ar'
+                  ? 'جاري فحص الاتصال بالخادم...'
+                  : 'Checking server connection...'
+                : visionConfigured === false
+                ? language === 'ar'
+                  ? 'تحليل الصور غير مفعّل على الخادم'
+                  : 'Vision off on server'
+                : ''}
+            </p>
           </div>
         )}
 
@@ -1245,17 +1332,37 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
                         </p>
                         <button
                           type="button"
-                          onClick={() => void analyzeImage(previewUrl, 'image/jpeg', barcode || undefined)}
+                          onClick={() => void handleDeepRetry()}
                           className="inline-flex items-center gap-1 rounded-md border border-teal-600/40 bg-teal-50 dark:bg-teal-950/40 px-2.5 py-1 text-[11px] font-semibold text-teal-800 dark:text-teal-300 cursor-pointer"
                         >
                           <RefreshCw className="h-3 w-3" />
-                          <span>{language === 'ar' ? 'إعادة تحليل التفاصيل' : 'Retry analysis'}</span>
+                          <span>
+                            {language === 'ar'
+                              ? 'قراءة أعمق للتفاصيل'
+                              : 'Deep re-read details'}
+                          </span>
                         </button>
                       </>
                     ) : (
-                      <p className="text-emerald-700 dark:text-emerald-400 font-medium">
-                        {visionNote}
-                      </p>
+                      <div className="space-y-1.5">
+                        <p className="text-emerald-700 dark:text-emerald-400 font-medium">
+                          {visionNote}
+                        </p>
+                        {!matchedProduct && (
+                          <button
+                            type="button"
+                            onClick={() => void handleDeepRetry()}
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2 py-0.5 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-teal-600/50 cursor-pointer"
+                          >
+                            <RefreshCw className="h-3 w-3" />
+                            <span>
+                              {language === 'ar'
+                                ? 'تحليل أعمق (للصور غير الواضحة)'
+                                : 'Deep read (unclear photo)'}
+                            </span>
+                          </button>
+                        )}
+                      </div>
                     )}
                   </div>
                 </div>

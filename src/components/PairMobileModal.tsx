@@ -38,6 +38,7 @@ export const PairMobileModal: React.FC<PairMobileModalProps> = ({
   const [copied, setCopied] = useState(false);
 
   const [lanBaseUrl, setLanBaseUrl] = useState<string>('');
+  const [visionReady, setVisionReady] = useState<boolean | null>(null);
 
   useEffect(() => {
     if (!isOpen || typeof window === 'undefined') return;
@@ -50,11 +51,19 @@ export const PairMobileModal: React.FC<PairMobileModalProps> = ({
         })
         .catch(() => {});
     }
+    void fetch('/api/health', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { ok?: boolean; visionConfigured?: boolean } | null) => {
+        if (data && typeof data.visionConfigured === 'boolean') {
+          setVisionReady(data.visionConfigured);
+        }
+      })
+      .catch(() => setVisionReady(null));
   }, [isOpen]);
 
   const effectiveOrigin =
     lanBaseUrl || (typeof window !== 'undefined' ? window.location.origin : '');
-  const mobileUrl = `${effectiveOrigin}/?mode=mobile&room=${roomId}`;
+  const mobileUrl = `${effectiveOrigin}/?mode=mobile&room=${roomId}&server=${encodeURIComponent(effectiveOrigin)}`;
 
   useEffect(() => {
     if (!isOpen) return;
@@ -183,6 +192,24 @@ export const PairMobileModal: React.FC<PairMobileModalProps> = ({
                 : 'Reconnecting...'}
             </span>
           </div>
+
+          {visionReady !== null && (
+            <div
+              className={`rounded-lg border px-3.5 py-2 text-xs font-medium ${
+                visionReady
+                  ? 'border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-950/25 text-emerald-800 dark:text-emerald-300'
+                  : 'border-amber-500/40 bg-amber-50/80 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300'
+              }`}
+            >
+              {visionReady
+                ? language === 'ar'
+                  ? 'قراءة صور المنتجات والاسم: مفعّلة وجاهزة للموبايل ✓'
+                  : 'AI product photo reading: Active & ready for mobile ✓'
+                : language === 'ar'
+                ? 'تحذير: قراءة الاسم بالصور غير مفعّلة على هذا الكمبيوتر (أضف GEMINI_API_KEY في ملف .env بجانب البرنامج).'
+                : 'Warning: AI photo reading is off on this PC (add GEMINI_API_KEY to a .env file next to the app).'}
+            </div>
+          )}
 
           {receivedCount > 0 && (
             <p className="text-center text-xs text-teal-700 dark:text-teal-400 font-medium tabular-nums">

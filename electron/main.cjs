@@ -173,41 +173,81 @@ async function handleVisionScan(body) {
     return { status: 400, data: { error: 'يرجى إرسال صورة صالحة للمنتج.' } };
   }
 
+  const useDeepRead = Boolean(body.deepRead);
+  const systemInstruction = [
+    'أنت خبير دقيق جداً في قراءة عبوات منتجات السوبرماركت العربية والعالمية (OCR + التعرّف البصري على المنتجات).',
+    'قد تكون الصورة مهزوزة جزئياً، مظلمة، بزاوية مائلة، على غلاف لامع أو منحني، أو ذات خط صغير ومنخفض التباين.',
+    'افحص الصورة بعناية فائقة واقرأ كل حرف ورقم ممكن بالعربية والإنجليزية والفرنسية من الواجهة والجوانب والخطوط الصغيرة.',
+    'استعن بالشعار وألوان وتصميم العبوة المألوفة لتصحيح الحروف المتضررة جزئياً أو غير الواضحة في الاسم والعلامة التجارية.',
+    'أرجع JSON فقط دون أي نص إضافي.',
+  ].join(' ');
+
   const prompt = [
-    'افحص صورة عبوة المنتج وأرجع JSON فقط بالحقول:',
-    'barcode (أرقام فقط إن كانت واضحة وإلا فارغ)، name (اسم المادة والعلامة التجارية)، size (الوزن أو الحجم مثل 200غ أو 1كغ)، flavor (اختياري تماماً واتركه فارغاً "" لمواد بدون نكهة مثل القهوة السادة والسكر والزيت والأرز)، category، details (تفاصيل مختصرة مثل التحميص أو بلد المنشأ)، notes.',
+    'استخرج كل تفاصيل المنتج من الصورة بأقصى دقة حتى لو كانت الصورة غير واضحة تماماً أو بها انعكاس أو اهتزاز:',
+    '- barcode: أرقام الباركود أسفل الخطوط إن أمكن قراءتها (أرقام فقط، 6 أرقام على الأقل) وإلا "".',
+    '- name: الاسم الكامل للمنتج مع العلامة التجارية بالعربية. لا تترك name فارغاً طالما يمكن التعرّف على نوع أو علامة العبوة.',
+    '- size: الوزن أو الحجم أو السعة أو عدد القطع كما يظهر بالعبوة (مثل: 200غ، 1كغ، 330مل، 1.5لتر) حتى لو كان بخط صغير، وإلا "".',
+    '- flavor: النكهة فقط إن وجدت نكهة فعلية؛ اتركها "" للمواد بدون نكهة (قهوة سادة، زيت، سكر، أرز، طحين، ماء).',
+    '- category: اختر الأقرب من: مشروبات وعصائر، سناكس وشيبس، ألبان وأجبان، مواد غذائية، معلبات، حلويات وبسكويت، منظفات وعناية، مخبوزات، مجمدات، أخرى.',
+    '- details: تفاصيل مختصرة ومفيدة مقروءة من العبوة (مثل تحميص وسط، قليل الدسم، بلد المنشأ، النوع).',
   ].join('\n');
 
   try {
-    const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [
-            {
-              parts: [
-                { inlineData: { mimeType, data: rawBase64 } },
-                { text: prompt },
-              ],
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 25000);
+    let response;
+    try {
+      response = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            systemInstruction: { parts: [{ text: systemInstruction }] },
+            contents: [
+              {
+                parts: [
+                  { inlineData: { mimeType, data: rawBase64 } },
+                  { text: prompt },
+                ],
+              },
+            ],
+            generationConfig: {
+              responseMimeType: 'application/json',
+              temperature: 0.1,
+              maxOutputTokens: useDeepRead ? 2048 : 1024,
+              thinkingConfig: { thinkingBudget: useDeepRead ? 512 : 0 },
             },
-          ],
-          generationConfig: {
-            responseMimeType: 'application/json',
-            maxOutputTokens: 180,
-            thinkingConfig: { thinkingBudget: 0 },
-          },
-        }),
-      }
-    );
+          }),
+        }
+      );
+    } finally {
+      clearTimeout(timer);
+    }
 
     if (!response.ok) {
-      return { status: 502, data: { error: 'تعذر تحليل الصورة حالياً. يمكنك إدخال البيانات يدوياً.' } };
+      let errText = '';
+      try {
+        errText = await response.text();
+      } catch {
+        // ignore
+      }
+      console.error('[Electron Vision Error]', response.status, errText.slice(0, 200));
+      return {
+        status: response.status === 403 || response.status === 400 ? 403 : 502,
+        data: {
+          error:
+            response.status === 429
+              ? 'تم تجاوز حد الطلبات المؤقت لخدمة تحليل الصور. يرجى المحاولة بعد قليل.'
+              : 'تعذر تحليل الصورة حالياً. تحقق من مفتاح GEMINI_API_KEY أو أعد المحاولة.',
+        },
+      };
     }
     const payload = await response.json();
-    const rawText =
-      payload?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || '{}';
+    const parts = payload?.candidates?.[0]?.content?.parts || [];
+    const textPart = [...parts].reverse().find((p) => typeof p?.text === 'string' && !p?.thought);
+    const rawText = (textPart?.text || parts[0]?.text || '{}').trim();
     let parsed = {};
     try {
       parsed = JSON.parse(rawText);
