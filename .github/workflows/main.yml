@@ -6,6 +6,17 @@ on:
   pull_request:
     branches: [ main, master ]
   workflow_dispatch:
+    inputs:
+      target:
+        description: 'Build target (اختر ما تريد بناءه)'
+        required: true
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - windows
+          - android
+          - web
 
 permissions:
   contents: read
@@ -17,6 +28,7 @@ concurrency:
 jobs:
   build-web:
     name: Web PWA Build
+    if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'web'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -46,6 +58,7 @@ jobs:
 
   build-windows-exe:
     name: Windows Desktop (.exe)
+    if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'windows'
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -89,6 +102,7 @@ jobs:
 
   build-android-apk:
     name: Android Mobile (.apk)
+    if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'android'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
