@@ -157,9 +157,7 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
         localStorage.setItem('raseed_mobile_room', cleanInitial);
         return cleanInitial;
       }
-      const saved = (localStorage.getItem('raseed_mobile_room') || '')
-        .toUpperCase()
-        .replace(/[^A-Z0-9]/g, '');
+      const saved = (localStorage.getItem('raseed_mobile_room') || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
       if (saved.length >= 4) return saved;
     } catch {
       // Ignore storage errors
@@ -191,6 +189,7 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
   const [analyzing, setAnalyzing] = useState(false);
   const [visionNote, setVisionNote] = useState('');
   const [visionError, setVisionError] = useState('');
+  const [visionConfigured, setVisionConfigured] = useState<boolean | null>(null);
   const [nameUnclear, setNameUnclear] = useState(false);
 
   // Match detection state
@@ -226,7 +225,6 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
   const nameInputRef = useRef<HTMLInputElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
   const autoCapturingRef = useRef(false);
-  const autoSubmittingRef = useRef(false);
   const prevFrameRef = useRef<Uint8Array | null>(null);
   const steadyTicksRef = useRef(0);
   const scanTickRef = useRef(0);
@@ -383,10 +381,9 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
     });
 
     const pollOnce = () => {
-      void fetch(
-        apiUrl(`/api/sync/poll?room=${encodeURIComponent(roomId)}&role=mobile`, serverUrl),
-        { cache: 'no-store' }
-      )
+      void fetch(apiUrl(`/api/sync/poll?room=${encodeURIComponent(roomId)}&role=mobile`, serverUrl), {
+        cache: 'no-store',
+      })
         .then((res) => (res.ok ? res.json() : null))
         .then(
           (
@@ -409,6 +406,15 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
 
     pollOnce();
     const pollTimer = window.setInterval(pollOnce, 1500);
+
+    void fetch(apiUrl('/api/health', serverUrl), { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { ok?: boolean; visionConfigured?: boolean } | null) => {
+        if (data && typeof data.visionConfigured === 'boolean') {
+          setVisionConfigured(data.visionConfigured);
+        }
+      })
+      .catch(() => setVisionConfigured(false));
 
     return () => {
       window.clearInterval(pollTimer);
@@ -443,87 +449,6 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
     []
   );
 
-  // Reusable auto-submit helper (kept inside component hooks, NOT inside JSX)
-  const autoSubmitProduct = useCallback(
-    async (payload: {
-      barcode: string;
-      barcodeStatus: BarcodeStatus;
-      name: string;
-      flavor?: string;
-      size?: string;
-      details?: string;
-      category: string;
-      matchedProduct?: CatalogProductSummary | null;
-    }) => {
-      if (autoSubmittingRef.current) return false;
-      const cleanName = (payload.matchedProduct?.name || payload.name || '').trim();
-      if (!cleanName) return false;
-
-      autoSubmittingRef.current = true;
-      const matched = payload.matchedProduct;
-      const numericSalePrice = Number(salePrice);
-      const entry: OutboxEntry = {
-        clientEventId: `mob_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-        room: roomId,
-        product: {
-          barcode: payload.barcode.trim(),
-          barcodeStatus: payload.barcodeStatus,
-          name: cleanName,
-          flavor: (matched?.flavor || payload.flavor || '').trim(),
-          size: (matched?.size || payload.size || '').trim(),
-          details: (payload.details || '').trim() || undefined,
-          category: matched?.category || payload.category || 'أخرى',
-          stock: 1,
-          costPrice: matched ? matched.costPrice : 0,
-          costCurrency: matched ? matched.costCurrency : costCurrency,
-          salePrice: matched
-            ? matched.salePrice
-            : Number.isFinite(numericSalePrice)
-            ? numericSalePrice
-            : 0,
-          saleCurrency: matched ? matched.saleCurrency : saleCurrency,
-          matchedProductId: matched?.id,
-          keepPricing: Boolean(matched),
-        },
-      };
-
-      const controller = new AbortController();
-      const timeoutId = window.setTimeout(() => controller.abort(), 25000);
-
-      try {
-        const res = await fetch(apiUrl('/api/sync/products', serverUrl), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(entry),
-          signal: controller.signal,
-        });
-        if (!res.ok) throw new Error('Sync failed');
-        playScanSuccess(true);
-        setSentCount((c) => c + 1);
-        setSentBanner(
-          language === 'ar'
-            ? `تمت قراءة وإضافة "${cleanName}" فوراً.`
-            : `"${cleanName}" scanned and added.`
-        );
-        return true;
-      } catch {
-        const next = [...loadOutbox(), entry];
-        saveOutbox(next);
-        setOutboxCount(next.length);
-        setSentBanner(
-          language === 'ar'
-            ? `تعذر الإرسال الفوري؛ تم حفظ "${cleanName}" للمزامنة لاحقاً.`
-            : `Offline/retry: saved "${cleanName}" to outbox.`
-        );
-        return false;
-      } finally {
-        window.clearTimeout(timeoutId);
-        autoSubmittingRef.current = false;
-      }
-    },
-    [roomId, serverUrl, costCurrency, salePrice, saleCurrency, language]
-  );
-
   const analyzeImage = useCallback(
     async (dataUrl: string, mimeType: string, preDetectedBarcode?: string) => {
       setVisionError('');
@@ -532,6 +457,7 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
       setMatchType(null);
       setNameUnclear(false);
 
+      // FAST PATH: If live camera already read a barcode that exists in Desktop catalog, match instantly (0ms wait)!
       if (preDetectedBarcode) {
         setBarcode(preDetectedBarcode);
         setBarcodeStatus('verified');
@@ -556,56 +482,68 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
 
       setAnalyzing(true);
       const controller = new AbortController();
-      const timeoutId = window.setTimeout(() => controller.abort(), 25000);
+      const timeoutId = window.setTimeout(() => controller.abort(), 20000);
 
       try {
-        const endpoint = apiUrl('/api/vision/scan-product', serverUrl);
+        // Run fast local barcode decode (if not already read live) in parallel with Gemini Vision
+        const visionUnavailableMsg =
+          isNative && !serverUrl
+            ? language === 'ar'
+              ? 'أدخل عنوان الخادم / الكمبيوتر أولاً لقراءة اسم وتفاصيل العبوة تلقائياً.'
+              : 'Set the server / PC URL first to auto-read product name & details.'
+            : '';
+
         const [localBarcode, visionPayload] = await Promise.all([
           preDetectedBarcode
             ? Promise.resolve(preDetectedBarcode)
             : detectBarcodeLocally(dataUrl),
-          (async () => {
-            if (!endpoint || endpoint.startsWith('/api/')) {
-              return {
+          visionUnavailableMsg
+            ? Promise.resolve({
                 ok: false,
-                json: {
-                  error:
-                    language === 'ar'
-                      ? 'عنوان السيرفر (serverUrl) غير مضبوط في نسخة الموبايل.'
-                      : 'Server URL is not configured on mobile.',
-                },
-              };
-            }
-
-            try {
-              const res = await fetch(endpoint, {
+                status: 0,
+                json: { error: visionUnavailableMsg } as Partial<VisionProductResult> & { error?: string },
+              })
+            : fetch(apiUrl('/api/vision/scan-product', serverUrl), {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ imageBase64: dataUrl, mimeType }),
                 signal: controller.signal,
-              });
-              const text = await res.text();
-              let json: Partial<VisionProductResult> & { error?: string } = {};
-              try {
-                json = JSON.parse(text) as Partial<VisionProductResult> & { error?: string };
-              } catch {
-                json = { error: text || `HTTP ${res.status}` };
-              }
-              return { ok: res.ok, json };
-            } catch (err) {
-              const msg = err instanceof Error ? err.message : 'Network error';
-              return {
-                ok: false,
-                json: {
-                  error:
-                    language === 'ar'
-                      ? `تعذر الوصول إلى السيرفر (${endpoint}): ${msg}`
-                      : `Cannot reach server (${endpoint}): ${msg}`,
-                },
-              };
-            }
-          })(),
+              })
+                .then(async (res) => {
+                  const contentType = res.headers.get('content-type') || '';
+                  if (!contentType.includes('application/json')) {
+                    return {
+                      ok: false,
+                      status: res.status,
+                      json: {
+                        error:
+                          language === 'ar'
+                            ? 'الخادم المتصل لا يدعم تحليل الصور أو عنوان الخادم غير صحيح.'
+                            : 'Connected server does not support image analysis or URL is incorrect.',
+                      } as Partial<VisionProductResult> & { error?: string },
+                    };
+                  }
+                  const json = (await res.json()) as Partial<VisionProductResult> & { error?: string };
+                  return { ok: res.ok, status: res.status, json };
+                })
+                .catch((err: unknown) => {
+                  const isAbort = err instanceof DOMException && err.name === 'AbortError';
+                  return {
+                    ok: false,
+                    status: 0,
+                    json: {
+                      error: isAbort
+                        ? language === 'ar'
+                          ? 'انتهت مهلة تحليل الصورة. تحقق من سرعة الإنترنت واضغط إعادة المحاولة.'
+                          : 'Image analysis timed out. Check connection and retry.'
+                        : language === 'ar'
+                        ? 'تعذر الوصول إلى خدمة تحليل الصور على الخادم.'
+                        : 'Could not reach the image analysis service on the server.',
+                    } as Partial<VisionProductResult> & { error?: string },
+                  };
+                }),
         ]);
+        window.clearTimeout(timeoutId);
 
         const vData = visionPayload.ok ? visionPayload.json : {};
         const resolvedBarcode = (preDetectedBarcode || localBarcode || vData.barcode || '')
@@ -617,6 +555,7 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
         const resolvedDetails = (vData.details || vData.notes || '').trim();
         const resolvedCategory = vData.category || 'أخرى';
 
+        // Match against synced desktop catalog (barcode first, then name+size+optional flavor)
         const catalogHit = findCatalogMatch(catalog, {
           barcode: resolvedBarcode,
           name: resolvedName,
@@ -646,6 +585,7 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
           return;
         }
 
+        // New product path
         setName(resolvedName);
         setFlavor(resolvedFlavor);
         setShowFlavorField(Boolean(resolvedFlavor));
@@ -656,27 +596,31 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
         setBarcodeStatus(resolvedBarcode ? 'verified' : 'pending_barcode');
         setNameUnclear(!resolvedName);
 
-        if (!visionPayload.ok && !localBarcode) {
-          setVisionError(
-            visionPayload.json.error ||
-              (language === 'ar'
-                ? 'تعذر تحليل الصورة تلقائياً. أدخل بيانات المادة يدوياً.'
-                : 'Could not auto-read photo. Enter product details manually.')
-          );
+        if (!visionPayload.ok) {
+          const prefix = resolvedBarcode
+            ? language === 'ar'
+              ? 'تمت قراءة الباركود فقط — '
+              : 'Barcode read only — '
+            : '';
+          const fallbackMsg =
+            language === 'ar'
+              ? 'تعذر قراءة اسم وتفاصيل العبوة تلقائياً. أدخلها يدوياً أو أعد المحاولة.'
+              : 'Could not auto-read product details. Enter them manually or retry.';
+          setVisionError(`${prefix}${visionPayload.json.error || fallbackMsg}`);
           playScanError(true);
         } else {
           setVisionNote(
             resolvedBarcode
               ? language === 'ar'
-                ? localBarcode
-                  ? 'تمت قراءة الباركود محلياً وبيانات العبوة بنجاح.'
+                ? localBarcode || preDetectedBarcode
+                  ? 'تمت قراءة الباركود وبيانات العبوة بنجاح.'
                   : 'تم استخراج البيانات والباركود بنجاح.'
-                : localBarcode
-                ? 'Barcode read locally and details extracted.'
+                : localBarcode || preDetectedBarcode
+                ? 'Barcode and package details extracted.'
                 : 'Barcode and package details extracted.'
               : language === 'ar'
-              ? 'لم يظهر باركود في الصورة — يمكنك توليده تلقائياً أو حفظه بانتظار الباركود.'
-              : 'No barcode visible — auto-generate one or save as pending barcode.'
+              ? 'تمت قراءة بيانات العبوة (لم يظهر باركود في الصورة).'
+              : 'Package details read (no barcode visible).'
           );
           playScanSuccess(true);
         }
@@ -695,7 +639,7 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
         setAnalyzing(false);
       }
     },
-    [serverUrl, catalog, applyCatalogMatch, language]
+    [serverUrl, isNative, catalog, applyCatalogMatch, language]
   );
 
   // Live barcode match check if user edits barcode manually
@@ -733,7 +677,7 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
     [stopCamera, analyzeImage]
   );
 
-  // Live Auto-Capture Loop
+  // Live Auto-Capture Loop: instant barcode lock OR steady-frame auto-shutter
   useEffect(() => {
     if (!cameraActive || !autoCapture) {
       setAutoProgress(0);
@@ -763,6 +707,7 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
 
       void (async () => {
         try {
+          // 1. Check live frame for barcode (native BarcodeDetector every tick, ZXing every 2nd tick)
           const dScale = Math.min(1, 720 / Math.max(video.videoWidth, video.videoHeight));
           detectCanvas.width = Math.round(video.videoWidth * dScale);
           detectCanvas.height = Math.round(video.videoHeight * dScale);
@@ -781,6 +726,7 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
             }
           }
 
+          // 2. Steady-frame auto-capture when aimed at a package (even without visible barcode)
           if (sampleCtx) {
             sampleCtx.drawImage(video, 0, 0, 48, 36);
             const data = sampleCtx.getImageData(0, 0, 48, 36).data;
@@ -812,6 +758,7 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
             }
             prevFrameRef.current = gray;
 
+            // Require lit frame with real visual detail held steady (~0.55s)
             if (mean > 24 && stdDev > 16 && diff < 16) {
               steadyTicksRef.current += 1;
               const pct = Math.min(100, Math.round((steadyTicksRef.current / 3) * 100));
@@ -912,7 +859,13 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
     }
 
     const trimmedBarcode = barcode.trim();
-    const effectiveBarcodeStatus: BarcodeStatus = trimmedBarcode
+    const effectiveBarcodeStatus: BarcodeStatus = matchedProduct
+      ? trimmedBarcode
+        ? barcodeStatus === 'generated'
+          ? 'generated'
+          : 'verified'
+        : 'pending_barcode'
+      : trimmedBarcode
       ? barcodeStatus === 'generated'
         ? 'generated'
         : 'verified'
@@ -1031,11 +984,7 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
                     setRoomId(clean);
                     try {
                       localStorage.setItem('raseed_mobile_room', clean);
-                      window.history.replaceState(
-                        {},
-                        '',
-                        `/?mode=mobile&room=${encodeURIComponent(clean)}`
-                      );
+                      window.history.replaceState({}, '', `/?mode=mobile&room=${encodeURIComponent(clean)}`);
                     } catch {
                       // Ignore
                     }
@@ -1078,6 +1027,7 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
+          {/* Small top language switcher button */}
           <button
             type="button"
             onClick={onToggleLanguage}
@@ -1145,9 +1095,16 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
 
         {isNative && serverUrl && (
           <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121A24] px-3 py-1.5 text-[11px]">
-            <span className="font-mono text-slate-600 dark:text-slate-300 truncate" dir="ltr">
-              {serverUrl}
-            </span>
+            <div className="min-w-0 flex items-center gap-2">
+              <span className="font-mono text-slate-600 dark:text-slate-300 truncate" dir="ltr">
+                {serverUrl}
+              </span>
+              {visionConfigured === false && (
+                <span className="text-amber-700 dark:text-amber-400 font-medium shrink-0">
+                  {language === 'ar' ? '· تحليل الصور غير مفعّل' : '· Vision off'}
+                </span>
+              )}
+            </div>
             <button
               type="button"
               onClick={() => {
@@ -1176,14 +1133,21 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
           </div>
         )}
 
-        {/* Camera Stage */}
+        {/* Camera Stage / Huge Back-of-Pack Capture Button */}
         <section className="space-y-2.5">
           {cameraActive ? (
             <div className="space-y-2.5">
               <div className="relative overflow-hidden rounded-2xl bg-black aspect-[4/3] border border-slate-800 flex items-center justify-center">
-                <video ref={videoRef} playsInline muted className="h-full w-full object-cover" />
+                <video
+                  ref={videoRef}
+                  playsInline
+                  muted
+                  className="h-full w-full object-cover"
+                />
+                {/* Subtle targeting frame */}
                 <div className="pointer-events-none absolute inset-6 rounded-xl border-2 border-dashed border-white/55" />
 
+                {/* Top auto-capture status bar */}
                 <div className="pointer-events-none absolute top-3 inset-x-3 flex justify-center">
                   <span className="rounded-lg bg-black/65 px-3 py-1 text-[11px] font-semibold text-white backdrop-blur-sm">
                     {!autoCapture
@@ -1204,6 +1168,7 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
                   </span>
                 </div>
 
+                {/* Bottom steady-lock progress line */}
                 {autoCapture && autoProgress > 0 && (
                   <div className="pointer-events-none absolute bottom-0 inset-x-0 h-1.5 bg-black/40">
                     <div
@@ -1267,14 +1232,26 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
                     alt={t.productName}
                     className="h-20 w-20 rounded-xl object-cover shrink-0 border border-slate-200 dark:border-slate-700"
                   />
-                  <div className="min-w-0 flex-1 text-xs">
+                  <div className="min-w-0 flex-1 text-xs space-y-1.5">
                     {analyzing ? (
                       <div className="flex items-center gap-2 font-semibold text-teal-700 dark:text-teal-400">
                         <Loader2 className="h-4 w-4 animate-spin shrink-0" />
                         <span>{t.analyzingBoth}</span>
                       </div>
                     ) : visionError ? (
-                      <p className="text-amber-700 dark:text-amber-400 font-medium break-words">{visionError}</p>
+                      <>
+                        <p className="text-amber-700 dark:text-amber-400 font-medium leading-snug">
+                          {visionError}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => void analyzeImage(previewUrl, 'image/jpeg', barcode || undefined)}
+                          className="inline-flex items-center gap-1 rounded-md border border-teal-600/40 bg-teal-50 dark:bg-teal-950/40 px-2.5 py-1 text-[11px] font-semibold text-teal-800 dark:text-teal-300 cursor-pointer"
+                        >
+                          <RefreshCw className="h-3 w-3" />
+                          <span>{language === 'ar' ? 'إعادة تحليل التفاصيل' : 'Retry analysis'}</span>
+                        </button>
+                      </>
                     ) : (
                       <p className="text-emerald-700 dark:text-emerald-400 font-medium">
                         {visionNote}
@@ -1324,13 +1301,14 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
           )}
         </section>
 
-        {/* Immediate Entry Card */}
+        {/* Immediate Entry Card: Existing Product Flow vs New Product Flow */}
         <form
           ref={formRef}
           onSubmit={(e) => void handleSendToDesktop(e)}
           className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121A24] p-4 space-y-4"
         >
           {matchedProduct && matchedCostDual && matchedSaleDual ? (
+            /* === EXISTING PRODUCT MATCHED === */
             <div className="space-y-4">
               <div className="rounded-xl border border-emerald-500/40 bg-emerald-50/70 dark:bg-emerald-950/25 p-3.5 space-y-2.5">
                 <div className="flex items-start justify-between gap-2">
@@ -1380,13 +1358,11 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
                   </div>
                 </div>
 
+                {/* Previous Saved Pricing in Both USD and LBP */}
                 <div className="pt-2 border-t border-emerald-500/25 grid grid-cols-2 gap-2.5 text-xs">
                   <div>
                     <div className="text-slate-500 dark:text-slate-400">{t.purchasePrice}</div>
-                    <div
-                      className="font-mono font-bold text-slate-800 dark:text-slate-200 tabular-nums mt-0.5"
-                      dir="ltr"
-                    >
+                    <div className="font-mono font-bold text-slate-800 dark:text-slate-200 tabular-nums mt-0.5" dir="ltr">
                       {formatUsd(matchedCostDual.usd)}
                     </div>
                     <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
@@ -1395,10 +1371,7 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
                   </div>
                   <div>
                     <div className="text-slate-500 dark:text-slate-400">{t.salePrice}</div>
-                    <div
-                      className="font-mono font-bold text-teal-800 dark:text-teal-300 tabular-nums mt-0.5"
-                      dir="ltr"
-                    >
+                    <div className="font-mono font-bold text-teal-800 dark:text-teal-300 tabular-nums mt-0.5" dir="ltr">
                       {formatUsd(matchedSaleDual.usd)}
                     </div>
                     <div className="font-mono text-[11px] text-teal-700/80 dark:text-teal-400/80 tabular-nums">
@@ -1408,6 +1381,7 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
                 </div>
               </div>
 
+              {/* Quantity to Add */}
               <div>
                 <label className="block text-sm font-bold text-slate-900 dark:text-slate-100 mb-1.5">
                   {t.addedQtyLabel}
@@ -1424,6 +1398,7 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
                 />
               </div>
 
+              {/* Two Clear Pricing Choice Buttons */}
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
@@ -1450,6 +1425,7 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
               </div>
             </div>
           ) : (
+            /* === NEW PRODUCT FLOW: Barcode, Name & Weight first; Flavor strictly optional === */
             <div className="space-y-3 pb-3 border-b border-slate-100 dark:border-slate-800">
               <div>
                 <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">
@@ -1611,6 +1587,7 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
                 )}
               </div>
 
+              {/* Quantity for new product */}
               <div className="pt-2">
                 <label className="block text-sm font-bold text-slate-900 dark:text-slate-100 mb-1.5">
                   {t.qtyLabel}
@@ -1629,6 +1606,7 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
             </div>
           )}
 
+          {/* Cost & Sale Price Inputs (shown for new product OR when changing pricing on existing) */}
           {(!matchedProduct || !keepPricing) && (
             <div className="space-y-3.5">
               <div>

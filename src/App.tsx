@@ -8,8 +8,11 @@ import {
   type CartItem,
   type CatalogProductSummary,
   type Currency,
+  type CustomerDebt,
+  type CustomerLedgerEntry,
   type LabelSettings,
   type PaperSize,
+  type PaymentMethod,
   type PendingScan,
   type PriceHistoryEntry,
   type Product,
@@ -22,12 +25,14 @@ import {
 import { getInitialLanguage, persistLanguage, STRINGS } from './i18n/translations';
 import {
   clearAllDataAndReset,
+  deleteCustomerById,
   deletePendingScan,
   deleteProductById,
   initializeDbAndLoad,
   mergeImportedProducts,
   recordSaleAtomic,
   replaceAllData,
+  saveCustomer,
   savePendingScan,
   saveProduct,
   saveSettings,
@@ -35,7 +40,7 @@ import {
 import { useBarcodeScanner } from './hooks/useBarcodeScanner';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import { isNativePlatform } from './utils/apiBase';
-import { formatLbp, getDualPrices, roundLbp, toLbp, toUsd } from './utils/currency';
+import { formatLbp, formatUsd, getDualPrices, roundLbp, toLbp, toUsd } from './utils/currency';
 import {
   formatWeight,
   generateUniquePlu,
@@ -47,6 +52,7 @@ import { exportExcelBackup, exportJsonBackup, parseExcelProducts, parseJsonBacku
 import { playMobileArrival, playSaleComplete, playScanError, playScanSuccess } from './utils/sound';
 import { TopBar } from './components/TopBar';
 import { PosView } from './components/PosView';
+import { DebtsView } from './components/DebtsView';
 import { InventoryView } from './components/InventoryView';
 import { ScaleView } from './components/ScaleView';
 import { BarcodeLabelsView } from './components/BarcodeLabelsView';
@@ -117,6 +123,7 @@ export default function App() {
   }));
   const [products, setProducts] = useState<Product[]>([]);
   const [sales, setSales] = useState<SaleRecord[]>([]);
+  const [customers, setCustomers] = useState<CustomerDebt[]>([]);
   const [pendingScans, setPendingScans] = useState<PendingScan[]>([]);
 
   // POS Cart state
@@ -131,6 +138,7 @@ export default function App() {
   const [modalOpenVision, setModalOpenVision] = useState(false);
   const [modalPendingScan, setModalPendingScan] = useState<PendingScan | null>(null);
   const [modalInitialUnitType, setModalInitialUnitType] = useState<UnitType>('piece');
+  const [modalInitialQuickAccess, setModalInitialQuickAccess] = useState(false);
 
   const [receiptSale, setReceiptSale] = useState<SaleRecord | null>(null);
   const [receiptAutoPrint, setReceiptAutoPrint] = useState(false);
@@ -193,6 +201,7 @@ export default function App() {
       .then((data) => {
         setProducts(data.products);
         setSales(data.sales);
+        setCustomers(data.customers || []);
         setSettings(data.settings);
         setPendingScans(data.pendingScans);
         setLoaded(true);
@@ -516,12 +525,14 @@ export default function App() {
       openVision?: boolean;
       pendingScan?: PendingScan;
       unitType?: UnitType;
+      quickAccess?: boolean;
     }) => {
       setEditingProduct(null);
       setProductPrefill(opts?.barcode || opts?.name ? { barcode: opts?.barcode, name: opts?.name } : null);
       setModalOpenVision(Boolean(opts?.openVision));
       setModalPendingScan(opts?.pendingScan || null);
       setModalInitialUnitType(opts?.unitType || 'piece');
+      setModalInitialQuickAccess(Boolean(opts?.quickAccess));
       setProductModalOpen(true);
     },
     []
@@ -762,6 +773,9 @@ export default function App() {
       changeCurrency: Currency;
       changeUsd: number;
       changeLbp: number;
+      paymentMethod: PaymentMethod;
+      customerId?: string;
+      newCustomer?: { name: string; phone?: string; note?: string };
     }) => {
       if (cart.length === 0) return;
 
@@ -817,26 +831,91 @@ export default function App() {
       });
 
       const roundedTotalLbp = roundLbp(totalLbp, settings.lbpRounding);
+      const roundedTotalUsd = Math.round(totalUsd * 100) / 100;
       const totalPaidUsd = payment.paidUsd + toUsd(payment.paidLbp, 'LBP', settings.exchangeRate);
+      const saleId = `sale_${now}_${Math.random().toString(36).slice(2, 6)}`;
+
+      let resolvedCustomerId: string | undefined;
+      let resolvedCustomerName: string | undefined;
+
+      if (payment.paymentMethod === 'DEBT') {
+        const existingCustomer = payment.customerId
+          ? customers.find((c) => c.id === payment.customerId)
+          : undefined;
+        const entry: CustomerLedgerEntry = {
+          id: `led_${now}_${Math.random().toString(36).slice(2, 6)}`,
+          type: 'debt',
+          amountUsd: roundedTotalUsd,
+          amountLbp: roundedTotalLbp,
+          currency: 'USD',
+          exchangeRate: settings.exchangeRate,
+          invoiceNumber,
+          saleId,
+          note:
+            lang === 'ar'
+              ? `فاتورة بيع بالدين (${saleItems.length} صنف)`
+              : `Credit invoice (${saleItems.length} items)`,
+          createdAt: now,
+        };
+
+        let nextCustomer: CustomerDebt;
+        if (existingCustomer) {
+          nextCustomer = {
+            ...existingCustomer,
+            balanceUsd: Math.max(
+              0,
+              Math.round((existingCustomer.balanceUsd + roundedTotalUsd) * 100) / 100
+            ),
+            entries: [entry, ...existingCustomer.entries],
+            updatedAt: now,
+          };
+          resolvedCustomerId = nextCustomer.id;
+          resolvedCustomerName = nextCustomer.name;
+          await saveCustomer(nextCustomer);
+          setCustomers((prev) => prev.map((c) => (c.id === nextCustomer.id ? nextCustomer : c)));
+        } else {
+          const cleanName = (payment.newCustomer?.name || '').trim() || (lang === 'ar' ? 'زبون' : 'Customer');
+          nextCustomer = {
+            id: `cust_${now}_${Math.random().toString(36).slice(2, 6)}`,
+            name: cleanName,
+            phone: payment.newCustomer?.phone?.trim() || undefined,
+            note: payment.newCustomer?.note?.trim() || undefined,
+            balanceUsd: Math.max(0, roundedTotalUsd),
+            entries: [entry],
+            createdAt: now,
+            updatedAt: now,
+          };
+          resolvedCustomerId = nextCustomer.id;
+          resolvedCustomerName = nextCustomer.name;
+          await saveCustomer(nextCustomer);
+          setCustomers((prev) => [nextCustomer, ...prev]);
+        }
+      }
 
       const saleRecord: SaleRecord = {
-        id: `sale_${now}_${Math.random().toString(36).slice(2, 6)}`,
+        id: saleId,
         invoiceNumber,
         items: saleItems,
         itemCount,
-        totalUsd,
+        totalUsd: roundedTotalUsd,
         totalLbp: roundedTotalLbp,
         profitUsd,
         exchangeRate: settings.exchangeRate,
-        paidUsd: payment.paidUsd,
-        paidLbp: payment.paidLbp,
-        totalPaidUsd,
+        paymentMethod: payment.paymentMethod,
+        customerId: resolvedCustomerId,
+        customerName: resolvedCustomerName,
+        paidUsd: payment.paymentMethod === 'DEBT' ? 0 : payment.paidUsd,
+        paidLbp: payment.paymentMethod === 'DEBT' ? 0 : payment.paidLbp,
+        totalPaidUsd: payment.paymentMethod === 'DEBT' ? 0 : totalPaidUsd,
         changeCurrency: payment.changeCurrency,
-        changeUsd: payment.changeUsd,
-        changeLbp: roundLbp(
-          payment.changeLbp || toLbp(payment.changeUsd, 'USD', settings.exchangeRate),
-          settings.lbpRounding
-        ),
+        changeUsd: payment.paymentMethod === 'DEBT' ? 0 : payment.changeUsd,
+        changeLbp:
+          payment.paymentMethod === 'DEBT'
+            ? 0
+            : roundLbp(
+                payment.changeLbp || toLbp(payment.changeUsd, 'USD', settings.exchangeRate),
+                settings.lbpRounding
+              ),
         createdAt: now,
       };
 
@@ -855,13 +934,173 @@ export default function App() {
       setReceiptAutoPrint(settings.autoPrintOnSale);
       setReceiptSale(saleRecord);
       showToast(
-        lang === 'ar'
+        payment.paymentMethod === 'DEBT' && resolvedCustomerName
+          ? lang === 'ar'
+            ? `تم تسجيل الفاتورة ${invoiceNumber} بالدين على حساب «${resolvedCustomerName}»`
+            : `Invoice ${invoiceNumber} added to ${resolvedCustomerName}'s debt account`
+          : lang === 'ar'
           ? `تم تسجيل الفاتورة ${invoiceNumber} وخصم الكمية من المخزون`
           : `Invoice ${invoiceNumber} recorded and stock updated`,
         'success'
       );
     },
-    [cart, sales.length, settings, showToast, lang]
+    [cart, customers, sales.length, settings, showToast, lang]
+  );
+
+  const handleToggleQuickAccess = useCallback(
+    async (product: Product) => {
+      const next: Product = {
+        ...product,
+        isQuickAccess: !product.isQuickAccess,
+        updatedAt: Date.now(),
+      };
+      await saveProduct(next);
+      setProducts((prev) => prev.map((p) => (p.id === next.id ? next : p)));
+      showToast(
+        next.isQuickAccess
+          ? lang === 'ar'
+            ? `تم تثبيت «${next.name}» في الوصول السريع`
+            : `Pinned "${next.name}" to quick access`
+          : lang === 'ar'
+          ? `تمت إزالة «${next.name}» من الوصول السريع`
+          : `Removed "${next.name}" from quick access`,
+        'info'
+      );
+    },
+    [showToast, lang]
+  );
+
+  const handleAddCustomer = useCallback(
+    async (data: { name: string; phone?: string; note?: string }): Promise<CustomerDebt> => {
+      const now = Date.now();
+      const customer: CustomerDebt = {
+        id: `cust_${now}_${Math.random().toString(36).slice(2, 6)}`,
+        name: data.name.trim(),
+        phone: data.phone?.trim() || undefined,
+        note: data.note?.trim() || undefined,
+        balanceUsd: 0,
+        entries: [],
+        createdAt: now,
+        updatedAt: now,
+      };
+      await saveCustomer(customer);
+      setCustomers((prev) => [customer, ...prev]);
+      showToast(
+        lang === 'ar'
+          ? `تم إضافة الزبون «${customer.name}»`
+          : `Added customer "${customer.name}"`,
+        'success'
+      );
+      return customer;
+    },
+    [showToast, lang]
+  );
+
+  const handleRecordDebtPayment = useCallback(
+    async (data: { customerId: string; amount: number; currency: Currency; note?: string }) => {
+      const target = customers.find((c) => c.id === data.customerId);
+      if (!target || data.amount <= 0) return;
+
+      const now = Date.now();
+      const amountUsd =
+        data.currency === 'USD'
+          ? Math.round(data.amount * 100) / 100
+          : Math.round(toUsd(data.amount, 'LBP', settings.exchangeRate) * 100) / 100;
+      const amountLbp =
+        data.currency === 'LBP'
+          ? Math.round(data.amount)
+          : roundLbp(toLbp(data.amount, 'USD', settings.exchangeRate), settings.lbpRounding);
+      const nextBalanceUsd = Math.max(
+        0,
+        Math.round((target.balanceUsd - amountUsd) * 100) / 100
+      );
+
+      const entry: CustomerLedgerEntry = {
+        id: `led_${now}_${Math.random().toString(36).slice(2, 6)}`,
+        type: 'payment',
+        amountUsd,
+        amountLbp,
+        currency: data.currency,
+        exchangeRate: settings.exchangeRate,
+        note: data.note?.trim() || undefined,
+        createdAt: now,
+      };
+
+      const nextCustomer: CustomerDebt = {
+        ...target,
+        balanceUsd: nextBalanceUsd,
+        entries: [entry, ...target.entries],
+        updatedAt: now,
+      };
+
+      await saveCustomer(nextCustomer);
+      setCustomers((prev) => prev.map((c) => (c.id === nextCustomer.id ? nextCustomer : c)));
+      showToast(
+        lang === 'ar'
+          ? `تم تسجيل دفعة لـ «${nextCustomer.name}» — المتبقي: ${formatUsd(nextBalanceUsd)}`
+          : `Payment recorded for "${nextCustomer.name}" — Remaining: ${formatUsd(nextBalanceUsd)}`,
+        'success'
+      );
+    },
+    [customers, settings.exchangeRate, settings.lbpRounding, showToast, lang]
+  );
+
+  const handleAddManualDebt = useCallback(
+    async (data: { customerId: string; amount: number; currency: Currency; note?: string }) => {
+      const target = customers.find((c) => c.id === data.customerId);
+      if (!target || data.amount <= 0) return;
+
+      const now = Date.now();
+      const amountUsd =
+        data.currency === 'USD'
+          ? Math.round(data.amount * 100) / 100
+          : Math.round(toUsd(data.amount, 'LBP', settings.exchangeRate) * 100) / 100;
+      const amountLbp =
+        data.currency === 'LBP'
+          ? Math.round(data.amount)
+          : roundLbp(toLbp(data.amount, 'USD', settings.exchangeRate), settings.lbpRounding);
+      const nextBalanceUsd = Math.max(
+        0,
+        Math.round((target.balanceUsd + amountUsd) * 100) / 100
+      );
+
+      const entry: CustomerLedgerEntry = {
+        id: `led_${now}_${Math.random().toString(36).slice(2, 6)}`,
+        type: 'debt',
+        amountUsd,
+        amountLbp,
+        currency: data.currency,
+        exchangeRate: settings.exchangeRate,
+        note: data.note?.trim() || undefined,
+        createdAt: now,
+      };
+
+      const nextCustomer: CustomerDebt = {
+        ...target,
+        balanceUsd: nextBalanceUsd,
+        entries: [entry, ...target.entries],
+        updatedAt: now,
+      };
+
+      await saveCustomer(nextCustomer);
+      setCustomers((prev) => prev.map((c) => (c.id === nextCustomer.id ? nextCustomer : c)));
+      showToast(
+        lang === 'ar'
+          ? `تم إضافة دين لـ «${nextCustomer.name}» — الرصيد: ${formatUsd(nextBalanceUsd)}`
+          : `Added debt for "${nextCustomer.name}" — Balance: ${formatUsd(nextBalanceUsd)}`,
+        'info'
+      );
+    },
+    [customers, settings.exchangeRate, settings.lbpRounding, showToast, lang]
+  );
+
+  const handleDeleteCustomer = useCallback(
+    async (customerId: string) => {
+      await deleteCustomerById(customerId);
+      setCustomers((prev) => prev.filter((c) => c.id !== customerId));
+      showToast(lang === 'ar' ? 'تم حذف حساب الزبون' : 'Customer account deleted', 'info');
+    },
+    [showToast, lang]
   );
 
   const handleSaveProduct = useCallback(
@@ -935,12 +1174,12 @@ export default function App() {
   }, []);
 
   const handleExportJson = useCallback(() => {
-    exportJsonBackup(products, sales, settings, pendingScans);
+    exportJsonBackup(products, sales, settings, pendingScans, customers);
     showToast(
       lang === 'ar' ? 'تم تصدير النسخة الاحتياطية (JSON) بنجاح' : 'JSON backup exported',
       'success'
     );
-  }, [products, sales, settings, pendingScans, showToast, lang]);
+  }, [products, sales, settings, pendingScans, customers, showToast, lang]);
 
   const handleImportJson = useCallback(
     async (file: File) => {
@@ -949,6 +1188,7 @@ export default function App() {
         await replaceAllData(data);
         setProducts(data.products);
         setSales(data.sales);
+        setCustomers(data.customers || []);
         if (data.settings) setSettings({ ...DEFAULT_SETTINGS, ...data.settings });
         if (data.pendingScans) setPendingScans(data.pendingScans);
         showToast(
@@ -1009,6 +1249,7 @@ export default function App() {
     await clearAllDataAndReset();
     setProducts([]);
     setSales([]);
+    setCustomers([]);
     setPendingScans([]);
     setCart([]);
     setSettings(DEFAULT_SETTINGS);
@@ -1090,6 +1331,27 @@ export default function App() {
     [settings, updateSettings]
   );
 
+  const handleUpdateExchangeRate = useCallback(
+    (rate: number) => {
+      updateSettings({ ...settings, exchangeRate: rate });
+      showToast(
+        lang === 'ar'
+          ? `تم تحديث سعر الصرف إلى 1$ = ${rate.toLocaleString('en-US')} ل.ل`
+          : `Exchange rate updated to 1$ = ${rate.toLocaleString('en-US')} LBP`,
+        'success'
+      );
+    },
+    [settings, updateSettings, showToast, lang]
+  );
+
+  const handleToggleTheme = useCallback(() => {
+    updateSettings({ ...settings, theme: settings.theme === 'dark' ? 'light' : 'dark' });
+  }, [settings, updateSettings]);
+
+  const handleToggleSound = useCallback(() => {
+    updateSettings({ ...settings, soundEnabled: !settings.soundEnabled });
+  }, [settings, updateSettings]);
+
   if (!loaded) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[#F6F7F9] dark:bg-[#0B1117]">
@@ -1130,38 +1392,29 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex flex-col bg-[#F6F7F9] dark:bg-[#0B1117] text-slate-900 dark:text-slate-100">
-      <TopBar
-        activeView={activeView}
-        onViewChange={setActiveView}
-        settings={settings}
-        onUpdateExchangeRate={(rate) => {
-          updateSettings({ ...settings, exchangeRate: rate });
-          showToast(
-            lang === 'ar'
-              ? `تم تحديث سعر الصرف إلى 1$ = ${rate.toLocaleString('en-US')} ل.ل`
-              : `Exchange rate updated to 1$ = ${rate.toLocaleString('en-US')} LBP`,
-            'success'
-          );
-        }}
-        onToggleTheme={() =>
-          updateSettings({ ...settings, theme: settings.theme === 'dark' ? 'light' : 'dark' })
-        }
-        onToggleSound={() =>
-          updateSettings({ ...settings, soundEnabled: !settings.soundEnabled })
-        }
-        onToggleLanguage={toggleLanguage}
-        onQuickBackupJson={handleExportJson}
-        onOpenPairMobile={() => setPairModalOpen(true)}
-        mobileConnectedCount={syncPresence.mobileCount}
-        lowStockCount={lowStockCount}
-        pendingScanCount={pendingScans.length}
-        isOnline={isOnline}
-      />
+      {activeView !== 'pos' && (
+        <TopBar
+          activeView={activeView}
+          onViewChange={setActiveView}
+          settings={settings}
+          onUpdateExchangeRate={handleUpdateExchangeRate}
+          onToggleTheme={handleToggleTheme}
+          onToggleSound={handleToggleSound}
+          onToggleLanguage={toggleLanguage}
+          onQuickBackupJson={handleExportJson}
+          onOpenPairMobile={() => setPairModalOpen(true)}
+          mobileConnectedCount={syncPresence.mobileCount}
+          lowStockCount={lowStockCount}
+          pendingScanCount={pendingScans.length}
+          isOnline={isOnline}
+        />
+      )}
 
       <main className="flex-1 min-h-0">
         {activeView === 'pos' && (
           <PosView
             products={products}
+            customers={customers}
             cart={cart}
             selectedCartIndex={selectedCartIndex}
             onSelectCartIndex={setSelectedCartIndex}
@@ -1175,9 +1428,30 @@ export default function App() {
               setCart([]);
               setSelectedCartIndex(null);
             }}
+            onToggleQuickAccess={(product) => void handleToggleQuickAccess(product)}
             onOpenNewProduct={(prefill) => openNewProductModal(prefill)}
             onCompleteSale={(payment) => void handleCompleteSale(payment)}
+            onNavigate={setActiveView}
+            onUpdateExchangeRate={handleUpdateExchangeRate}
+            onToggleTheme={handleToggleTheme}
+            onToggleSound={handleToggleSound}
+            onToggleLanguage={toggleLanguage}
+            onQuickBackupJson={handleExportJson}
+            onOpenPairMobile={() => setPairModalOpen(true)}
+            mobileConnectedCount={syncPresence.mobileCount}
+            lowStockCount={lowStockCount}
             completeTriggerCount={completeTriggerCount}
+          />
+        )}
+
+        {activeView === 'debts' && (
+          <DebtsView
+            customers={customers}
+            settings={settings}
+            onAddCustomer={handleAddCustomer}
+            onRecordPayment={handleRecordDebtPayment}
+            onAddManualDebt={handleAddManualDebt}
+            onDeleteCustomer={handleDeleteCustomer}
           />
         )}
 
@@ -1191,6 +1465,7 @@ export default function App() {
               setProductPrefill(null);
               setModalOpenVision(false);
               setModalPendingScan(null);
+              setModalInitialQuickAccess(false);
               setProductModalOpen(true);
             }}
             onDelete={(product) => setDeleteTarget(product)}
@@ -1292,6 +1567,7 @@ export default function App() {
         initialPendingScan={modalPendingScan}
         initialOpenVision={modalOpenVision}
         initialUnitType={modalInitialUnitType}
+        initialQuickAccess={modalInitialQuickAccess}
         settings={settings}
         isOnline={isOnline}
         onClose={() => {
@@ -1301,6 +1577,7 @@ export default function App() {
           setModalPendingScan(null);
           setModalOpenVision(false);
           setModalInitialUnitType('piece');
+          setModalInitialQuickAccess(false);
         }}
         onSave={handleSaveProduct}
         onSavePendingScan={handleSavePendingScan}

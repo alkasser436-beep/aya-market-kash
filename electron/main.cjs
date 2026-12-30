@@ -4,6 +4,34 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 
+// Optional: load GEMINI_API_KEY from a local .env file in userData or next to the executable
+function loadLocalEnv() {
+  const candidates = [
+    path.join(app.getPath('userData'), '.env'),
+    path.join(path.dirname(process.execPath), '.env'),
+    path.join(__dirname, '..', '.env'),
+  ];
+  for (const envPath of candidates) {
+    try {
+      if (!fs.existsSync(envPath)) continue;
+      const lines = fs.readFileSync(envPath, 'utf8').split(/\r?\n/);
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed.startsWith('#')) continue;
+        const eqIdx = trimmed.indexOf('=');
+        if (eqIdx <= 0) continue;
+        const key = trimmed.slice(0, eqIdx).trim();
+        const value = trimmed.slice(eqIdx + 1).trim().replace(/^['"]|['"]$/g, '');
+        if (key && !process.env[key]) {
+          process.env[key] = value;
+        }
+      }
+    } catch {
+      // Ignore unreadable env files
+    }
+  }
+}
+
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
@@ -505,6 +533,7 @@ async function createWindow() {
 }
 
 app.whenReady().then(() => {
+  loadLocalEnv();
   void createWindow();
 
   app.on('activate', () => {

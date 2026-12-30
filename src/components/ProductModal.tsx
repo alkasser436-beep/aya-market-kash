@@ -35,6 +35,7 @@ interface ProductModalProps {
   initialPendingScan?: PendingScan | null;
   initialOpenVision?: boolean;
   initialUnitType?: UnitType;
+  initialQuickAccess?: boolean;
   settings: AppSettings;
   isOnline: boolean;
   onClose: () => void;
@@ -82,6 +83,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({
   initialPendingScan,
   initialOpenVision = false,
   initialUnitType = 'piece',
+  initialQuickAccess = false,
   settings,
   isOnline,
   onClose,
@@ -101,6 +103,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({
   );
   const [unitType, setUnitType] = useState<UnitType>(initialUnitType);
   const [pluCode, setPluCode] = useState('');
+  const [isQuickAccess, setIsQuickAccess] = useState<boolean>(initialQuickAccess);
   const [category, setCategory] = useState<string>(PRODUCT_CATEGORIES[0]);
   const [stock, setStock] = useState('');
   const [costPrice, setCostPrice] = useState('');
@@ -163,6 +166,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({
       );
       setUnitType(editingProduct.unitType || 'piece');
       setPluCode(editingProduct.pluCode || '');
+      setIsQuickAccess(Boolean(editingProduct.isQuickAccess));
       setCategory(editingProduct.category || PRODUCT_CATEGORIES[0]);
       setStock(String(editingProduct.stock));
       setCostPrice(editingProduct.costPrice > 0 ? String(editingProduct.costPrice) : '');
@@ -179,6 +183,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({
       setBarcodeStatus(prefill?.barcode ? 'verified' : 'pending_barcode');
       setUnitType(initialUnitType);
       setPluCode(initialUnitType === 'weight' ? generateUniquePlu(existingPlus) : '');
+      setIsQuickAccess(Boolean(initialQuickAccess));
       setCategory(PRODUCT_CATEGORIES[0]);
       setStock('');
       setCostPrice('');
@@ -200,7 +205,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({
       window.clearTimeout(focusTimer);
       stopCamera();
     };
-  }, [isOpen, editingProduct, prefill, initialPendingScan, initialOpenVision, initialUnitType, existingPlus]);
+  }, [isOpen, editingProduct, prefill, initialPendingScan, initialOpenVision, initialUnitType, initialQuickAccess, existingPlus]);
 
   // If opened from a queued offline image, auto-load & analyze when online
   useEffect(() => {
@@ -491,6 +496,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({
       saleCurrency,
       unitType,
       pluCode: nextPlu,
+      isQuickAccess,
       priceHistory: nextHistory.length > 0 ? nextHistory.slice(0, 50) : undefined,
       createdAt: editingProduct?.createdAt || now,
       updatedAt: now,
@@ -787,6 +793,20 @@ export const ProductModal: React.FC<ProductModalProps> = ({
               </button>
             </div>
           </div>
+
+          <label className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 px-3 py-2.5 cursor-pointer select-none">
+            <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+              {lang === 'ar'
+                ? 'تثبيت في مربعات الوصول السريع بصفحة البيع'
+                : 'Pin to Quick Access tiles on POS'}
+            </span>
+            <input
+              type="checkbox"
+              checked={isQuickAccess}
+              onChange={(e) => setIsQuickAccess(e.target.checked)}
+              className="h-4 w-4 rounded accent-teal-700 cursor-pointer"
+            />
+          </label>
 
           {unitType === 'weight' && (
             <div className="rounded-lg border border-teal-600/40 bg-teal-50/40 dark:bg-teal-950/20 p-3.5 space-y-2">

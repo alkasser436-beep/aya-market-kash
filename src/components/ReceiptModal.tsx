@@ -151,6 +151,19 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
               <span className="w-full text-slate-700 tabular-nums" dir="ltr">
                 {t.exchangeRateLabel}: 1$ = {formatRate(sale.exchangeRate)} LBP
               </span>
+              {sale.paymentMethod && (
+                <span className="w-full font-semibold text-black">
+                  {t.paymentMethodReceipt}:{' '}
+                  {sale.paymentMethod === 'WHISH'
+                    ? 'Whish'
+                    : sale.paymentMethod === 'DEBT'
+                    ? t.debtRecordedLabel
+                    : sale.paymentMethod === 'USD'
+                    ? t.payUsd
+                    : t.payLbp}
+                  {sale.customerName ? ` — ${sale.customerName}` : ''}
+                </span>
+              )}
             </div>
 
             {/* Items Table */}
@@ -234,19 +247,26 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                     </span>
                   </div>
                 )}
-                <div className="flex justify-between font-semibold pt-1">
-                  <span>
-                    {t.changeRowLabel} ({sale.changeCurrency === 'USD' ? t.usdWord : t.lbpWord})
-                  </span>
-                  <span
-                    className="font-mono tabular-nums"
-                    dir={sale.changeCurrency === 'USD' || !isRtl ? 'ltr' : 'rtl'}
-                  >
-                    {sale.changeCurrency === 'USD'
-                      ? formatUsd(sale.changeUsd)
-                      : formatLbp(sale.changeLbp, settings.lbpRounding, lang)}
-                  </span>
-                </div>
+                {sale.paymentMethod === 'DEBT' ? (
+                  <div className="flex justify-between font-semibold pt-1">
+                    <span>{t.customerReceipt}</span>
+                    <span>{sale.customerName || '—'}</span>
+                  </div>
+                ) : (
+                  <div className="flex justify-between font-semibold pt-1">
+                    <span>
+                      {t.changeRowLabel} ({sale.changeCurrency === 'USD' ? t.usdWord : t.lbpWord})
+                    </span>
+                    <span
+                      className="font-mono tabular-nums"
+                      dir={sale.changeCurrency === 'USD' || !isRtl ? 'ltr' : 'rtl'}
+                    >
+                      {sale.changeCurrency === 'USD'
+                        ? formatUsd(sale.changeUsd)
+                        : formatLbp(sale.changeLbp, settings.lbpRounding, lang)}
+                    </span>
+                  </div>
+                )}
               </div>
             </div>
 

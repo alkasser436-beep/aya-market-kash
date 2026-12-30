@@ -2,8 +2,9 @@ export type Language = 'ar' | 'en';
 export type Currency = 'USD' | 'LBP';
 export type PaperSize = '80mm' | '58mm' | 'A4' | 'A5';
 export type ThemeMode = 'light' | 'dark';
-export type AppView = 'pos' | 'inventory' | 'scale' | 'labels' | 'reports' | 'settings';
+export type AppView = 'pos' | 'debts' | 'inventory' | 'scale' | 'labels' | 'reports' | 'settings';
 export type UnitType = 'piece' | 'weight';
+export type PaymentMethod = 'LBP' | 'USD' | 'WHISH' | 'DEBT';
 export type BarcodeFormat = 'EAN13' | 'CODE128';
 export type LabelAlign = 'center' | 'right' | 'left';
 export type LabelPrintMode = 'thermal' | 'a4-grid';
@@ -92,6 +93,7 @@ export interface Product {
   priceHistory?: PriceHistoryEntry[];
   unitType?: UnitType;
   pluCode?: string;
+  isQuickAccess?: boolean;
   createdAt: number;
   updatedAt: number;
 }
@@ -161,7 +163,36 @@ export interface SaleRecord {
   changeCurrency: Currency;
   changeUsd: number;
   changeLbp: number;
+  paymentMethod?: PaymentMethod;
+  customerId?: string;
+  customerName?: string;
   createdAt: number;
+}
+
+export type DebtEntryType = 'debt' | 'payment';
+
+export interface CustomerLedgerEntry {
+  id: string;
+  type: DebtEntryType;
+  amountUsd: number;
+  amountLbp: number;
+  currency: Currency;
+  exchangeRate: number;
+  invoiceNumber?: string;
+  saleId?: string;
+  note?: string;
+  createdAt: number;
+}
+
+export interface CustomerDebt {
+  id: string;
+  name: string;
+  phone?: string;
+  note?: string;
+  balanceUsd: number;
+  entries: CustomerLedgerEntry[];
+  createdAt: number;
+  updatedAt: number;
 }
 
 export interface AppSettings {
@@ -230,6 +261,7 @@ export interface BackupPayload {
   products: Product[];
   sales: SaleRecord[];
   pendingScans?: PendingScan[];
+  customers?: CustomerDebt[];
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
