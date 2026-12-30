@@ -345,6 +345,14 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
               try {
                 const url = new URL(raw);
                 const nextServer = url.searchParams.get('server') || url.origin;
+                if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(nextServer)) {
+                  setQrScanError(
+                    language === 'ar'
+                      ? 'هذا الرمز يحتوي على localhost ولا يعمل على الهاتف. افتح QR من برنامج الكمبيوتر أو رابط التطبيق المنشور.'
+                      : 'This QR points to localhost which cannot work on the phone. Scan from the PC app or published web URL.'
+                  );
+                  return;
+                }
                 const nextRoom = (url.searchParams.get('room') || '')
                   .toUpperCase()
                   .replace(/[^A-Z0-9]/g, '');
@@ -365,6 +373,14 @@ export const MobileScannerView: React.FC<MobileScannerViewProps> = ({
                 playScanSuccess(true);
                 stopQrScanner();
               } catch {
+                if (/^(https?:\/\/)?(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(raw.trim())) {
+                  setQrScanError(
+                    language === 'ar'
+                      ? 'هذا الرابط يشير إلى localhost ولا يعمل على الهاتف.'
+                      : 'This URL points to localhost and cannot work on the phone.'
+                  );
+                  return;
+                }
                 const clean = setApiBase(raw);
                 if (clean) {
                   setServerUrl(clean);

@@ -7,9 +7,11 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import type { User } from 'firebase/auth';
 import type { AppSettings, Language, PaperSize, PendingScan } from '../types';
 import { STRINGS } from '../i18n/translations';
 import { formatDateTime } from '../utils/currency';
+import { CloudAccountCard, type CloudSyncState } from './CloudAccountCard';
 
 interface SettingsViewProps {
   settings: AppSettings;
@@ -25,6 +27,17 @@ interface SettingsViewProps {
   onAnalyzePendingScan: (scan: PendingScan) => void;
   onDeletePendingScan: (id: string) => void;
   onResetAllData: () => void;
+  cloudUser: User | null;
+  cloudAuthLoading: boolean;
+  cloudSyncState: CloudSyncState;
+  cloudPendingCount: number;
+  cloudLastSyncAt: number | null;
+  cloudError: string;
+  onCloudSignIn: () => void;
+  onCloudSignOut: () => void;
+  onCloudSyncNow: () => void;
+  onCloudRestore: () => void;
+  onCloudPushAll: () => void;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
@@ -41,6 +54,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onAnalyzePendingScan,
   onDeletePendingScan,
   onResetAllData,
+  cloudUser,
+  cloudAuthLoading,
+  cloudSyncState,
+  cloudPendingCount,
+  cloudLastSyncAt,
+  cloudError,
+  onCloudSignIn,
+  onCloudSignOut,
+  onCloudSyncNow,
+  onCloudRestore,
+  onCloudPushAll,
 }) => {
   const lang = settings.language || 'ar';
   const t = STRINGS[lang];
@@ -69,10 +93,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </h1>
         <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
           {lang === 'ar'
-            ? `تُحفظ جميع بياناتك محلياً على هذا الجهاز (${productCount} منتج · ${saleCount} فاتورة).`
-            : `All data is stored locally on this device (${productCount} products · ${saleCount} invoices).`}
+            ? `تُحفظ جميع بياناتك محلياً على هذا الجهاز (${productCount} منتج · ${saleCount} فاتورة)${cloudUser ? ' ومرتبطة بالسحابة.' : '.'}`
+            : `All data is stored locally on this device (${productCount} products · ${saleCount} invoices)${cloudUser ? ' and synced to cloud.' : '.'}`}
         </p>
       </div>
+
+      <CloudAccountCard
+        language={lang}
+        user={cloudUser}
+        authLoading={cloudAuthLoading}
+        syncState={cloudSyncState}
+        pendingCount={cloudPendingCount}
+        lastSyncAt={cloudLastSyncAt}
+        isOnline={isOnline}
+        errorMessage={cloudError}
+        onSignIn={onCloudSignIn}
+        onSignOut={onCloudSignOut}
+        onSyncNow={onCloudSyncNow}
+        onRestoreFromCloud={onCloudRestore}
+        onPushAllToCloud={onCloudPushAll}
+      />
 
       <form
         onSubmit={handleSave}

@@ -62,6 +62,28 @@ import { ProductModal } from './components/ProductModal';
 import { ReceiptModal } from './components/ReceiptModal';
 import { PairMobileModal } from './components/PairMobileModal';
 import { MobileScannerView } from './components/MobileScannerView';
+import type { User } from 'firebase/auth';
+import { signInWithGoogle, signOutFromGoogle, subscribeToAuth, testConnection } from './firebase';
+import {
+  deleteCustomerFromCloud,
+  deleteProductFromCloud,
+  fetchAllFromCloud,
+  loadLastSyncAt,
+  mergeLocalAndCloudData,
+  pushItemsToCloud,
+  saveSaleToCloud,
+  upsertCustomerToCloud,
+  upsertProductToCloud,
+  upsertSettingsToCloud,
+} from './services/cloudSync';
+import {
+  clearCloudOutbox,
+  enqueueSyncOp,
+  loadCloudOutbox,
+  saveCloudOutbox,
+  type SyncOpType,
+} from './services/syncQueue';
+import type { CloudSyncState } from './components/CloudAccountCard';
 
 const SYNC_ROOM_KEY = 'raseed_sync_room';
 const PROCESSED_EVENTS_KEY = 'raseed_processed_mobile_events';
@@ -169,6 +191,27 @@ export default function App() {
   const processedEventsRef = useRef<Set<string>>(loadProcessedEventIds());
   const productsRef = useRef<Product[]>([]);
   productsRef.current = products;
+  const salesRef = useRef<SaleRecord[]>([]);
+  salesRef.current = sales;
+  const customersRef = useRef<CustomerDebt[]>([]);
+  customersRef.current = customers;
+  const settingsRef = useRef<AppSettings>(settings);
+  settingsRef.current = settings;
+
+  // Google Cloud Sync state
+  const [cloudUser, setCloudUser] = useState<User | null>(null);
+  const [cloudAuthLoading, setCloudAuthLoading] = useState(false);
+  const [cloudSyncing, setCloudSyncing] = useState(false);
+  const [cloudError, setCloudError] = useState('');
+  const [cloudPendingCount, setCloudPendingCount] = useState<number>(() => loadCloudOutbox().length);
+  const [cloudLastSyncAt, setCloudLastSyncAt] = useState<number | null>(null);
+  const cloudUserRef = useRef<User | null>(null);
+  cloudUserRef.current = cloudUser;
+  const isOnlineRef = useRef(isOnline);
+  isOnlineRef.current = isOnline;
+  const flushingRef = useRef(false);
+  const flushTimerRef = useRef<number | null>(null);
+  const initialSyncedUidRef = useRef<string | null>(null);
 
   const [toast, setToast] = useState<ToastState | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -210,7 +253,354 @@ export default function App() {
         console.error('IndexedDB load failed:', err);
         setLoaded(true);
       });
+    void testConnection();
   }, []);
+
+  // Flush persistent offline cloud sync queue whenever online & signed in
+  const flushCloudOutbox = useCallback(async () => {
+    const uid = cloudUserRef.current?.uid;
+    if (!uid || !navigator.onLine || flushingRef.current) return;
+    const ops = loadCloudOutbox();
+    if (ops.length === 0) {
+      setCloudPendingCount(0);
+      return;
+    }
+
+    flushingRef.current = true;
+    setCloudSyncing(true);
+    setCloudError('');
+    const remaining: typeof ops = [];
+
+    try {
+      for (const op of ops) {
+        try {
+          if (op.type === 'upsert_product') {
+            const p = productsRef.current.find((item) => item.id === op.entityId);
+            if (p) await upsertProductToCloud(uid, p);
+          } else if (op.type === 'delete_product') {
+            await deleteProductFromCloud(uid, op.entityId);
+          } else if (op.type === 'create_sale') {
+            const s = salesRef.current.find((item) => item.id === op.entityId);
+            if (s) await saveSaleToCloud(uid, s);
+          } else if (op.type === 'upsert_customer') {
+            const c = customersRef.current.find((item) => item.id === op.entityId);
+            if (c) await upsertCustomerToCloud(uid, c);
+          } else if (op.type === 'delete_customer') {
+            await deleteCustomerFromCloud(uid, op.entityId);
+          } else if (op.type === 'upsert_settings') {
+            await upsertSettingsToCloud(uid, settingsRef.current);
+          }
+        } catch (err) {
+          remaining.push(op);
+          if (err instanceof Error) {
+            setCloudError(
+              settingsRef.current.language === 'ar'
+                ? 'تعذرت مزامنة بعض التعديلات مؤقتاً — ستُعاد المحاولة تلقائياً.'
+                : 'Some changes could not sync yet — will retry automatically.'
+            );
+          }
+        }
+      }
+
+      // Preserve any new ops queued while flushing
+      const currentAfter = loadCloudOutbox();
+      const processedIds = new Set(ops.map((o) => o.id));
+      const newlyAdded = currentAfter.filter((o) => !processedIds.has(o.id));
+      const mergedQueue = [...remaining, ...newlyAdded];
+      saveCloudOutbox(mergedQueue);
+      setCloudPendingCount(mergedQueue.length);
+      if (remaining.length === 0) {
+        setCloudLastSyncAt(Date.now());
+      }
+    } finally {
+      flushingRef.current = false;
+      setCloudSyncing(false);
+    }
+  }, []);
+
+  const scheduleOutboxFlush = useCallback(
+    (delayMs: number = 400) => {
+      if (flushTimerRef.current !== null) window.clearTimeout(flushTimerRef.current);
+      flushTimerRef.current = window.setTimeout(() => {
+        flushTimerRef.current = null;
+        void flushCloudOutbox();
+      }, delayMs);
+    },
+    [flushCloudOutbox]
+  );
+
+  const queueCloudSync = useCallback(
+    (type: SyncOpType, entityId: string, delayMs: number = 400) => {
+      const next = enqueueSyncOp(type, entityId);
+      setCloudPendingCount(next.length);
+      if (cloudUserRef.current && isOnlineRef.current) {
+        scheduleOutboxFlush(delayMs);
+      }
+    },
+    [scheduleOutboxFlush]
+  );
+
+  // Smart two-way merge on sign-in / new PC auto-restore
+  const runSmartCloudSync = useCallback(
+    async (user: User, isInitial: boolean = false) => {
+      if (!navigator.onLine) return;
+      setCloudSyncing(true);
+      setCloudError('');
+      try {
+        // First flush any pending local edits queued before sync
+        if (!isInitial && loadCloudOutbox().length > 0) {
+          await flushCloudOutbox();
+        }
+        const cloud = await fetchAllFromCloud(user.uid);
+        const localEmpty =
+          productsRef.current.length === 0 &&
+          salesRef.current.length === 0 &&
+          customersRef.current.length === 0;
+        const cloudHasData =
+          cloud.products.length > 0 ||
+          cloud.sales.length > 0 ||
+          cloud.customers.length > 0 ||
+          cloud.settings !== null;
+
+        const merged = mergeLocalAndCloudData(
+          {
+            products: productsRef.current,
+            sales: salesRef.current,
+            customers: customersRef.current,
+            settings: settingsRef.current,
+          },
+          cloud
+        );
+
+        if (cloudHasData) {
+          await replaceAllData({
+            products: merged.products,
+            sales: merged.sales,
+            customers: merged.customers,
+            settings: merged.settings,
+          });
+          setProducts(merged.products);
+          setSales(merged.sales);
+          setCustomers(merged.customers);
+          setSettings(merged.settings);
+        }
+
+        const existingProductIds = new Set(cloud.products.map((p) => p.id));
+        const existingSaleIds = new Set(cloud.sales.map((s) => s.id));
+        const existingCustomerIds = new Set(cloud.customers.map((c) => c.id));
+
+        if (
+          merged.productsToPush.length > 0 ||
+          merged.salesToPush.length > 0 ||
+          merged.customersToPush.length > 0 ||
+          merged.pushSettings
+        ) {
+          await pushItemsToCloud(user.uid, {
+            products: merged.productsToPush,
+            sales: merged.salesToPush,
+            customers: merged.customersToPush,
+            settings: merged.pushSettings ? merged.settings : undefined,
+            existingProductIds,
+            existingSaleIds,
+            existingCustomerIds,
+            hasExistingSettings: cloud.settings !== null,
+          });
+        }
+
+        clearCloudOutbox();
+        setCloudPendingCount(0);
+        setCloudLastSyncAt(Date.now());
+
+        if (isInitial) {
+          const isAr = (settingsRef.current.language || 'ar') === 'ar';
+          if (localEmpty && cloudHasData) {
+            showToast(
+              isAr
+                ? `تمت استعادة بياناتك من Google (${merged.products.length} منتج · ${merged.sales.length} فاتورة)`
+                : `Restored your data from Google (${merged.products.length} products · ${merged.sales.length} invoices)`,
+              'success'
+            );
+          } else {
+            showToast(
+              isAr ? 'تمت المزامنة مع حساب Google بنجاح' : 'Synced with your Google account',
+              'success'
+            );
+          }
+        }
+      } catch (err) {
+        console.error('Cloud sync failed:', err);
+        setCloudError(
+          settingsRef.current.language === 'ar'
+            ? 'تعذرت المزامنة مع حساب Google. تأكد من الإنترنت وحاول مجدداً.'
+            : 'Failed to sync with Google account. Check connection and try again.'
+        );
+      } finally {
+        setCloudSyncing(false);
+      }
+    },
+    [flushCloudOutbox, showToast]
+  );
+
+  // Subscribe to Firebase Google Auth state
+  useEffect(() => {
+    const unsub = subscribeToAuth((user) => {
+      setCloudUser(user);
+      if (user) {
+        setCloudLastSyncAt(loadLastSyncAt(user.uid));
+      } else {
+        setCloudLastSyncAt(null);
+        initialSyncedUidRef.current = null;
+      }
+    });
+    return unsub;
+  }, []);
+
+  // Run initial smart sync / new-PC auto-restore once local DB is loaded and user is signed in
+  useEffect(() => {
+    if (!loaded || !cloudUser || !isOnline || isMobileMode) return;
+    if (initialSyncedUidRef.current === cloudUser.uid) return;
+    initialSyncedUidRef.current = cloudUser.uid;
+    void runSmartCloudSync(cloudUser, true);
+  }, [loaded, cloudUser, isOnline, isMobileMode, runSmartCloudSync]);
+
+  // Auto-flush offline queue on reconnect, tab focus, and lightweight retry interval (only when queue non-empty)
+  useEffect(() => {
+    if (isMobileMode) return;
+    const onOnline = () => {
+      if (cloudUserRef.current && loadCloudOutbox().length > 0) {
+        void flushCloudOutbox();
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && cloudUserRef.current && navigator.onLine && loadCloudOutbox().length > 0) {
+        void flushCloudOutbox();
+      }
+    };
+    window.addEventListener('online', onOnline);
+    document.addEventListener('visibilitychange', onVisibility);
+    const retryTimer = window.setInterval(() => {
+      if (cloudUserRef.current && navigator.onLine && loadCloudOutbox().length > 0) {
+        void flushCloudOutbox();
+      }
+    }, 25000);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.clearInterval(retryTimer);
+    };
+  }, [isMobileMode, flushCloudOutbox]);
+
+  const handleCloudSignIn = useCallback(async () => {
+    setCloudAuthLoading(true);
+    setCloudError('');
+    try {
+      await signInWithGoogle();
+    } catch (err) {
+      console.error('Google sign-in failed:', err);
+      setCloudError(
+        settingsRef.current.language === 'ar'
+          ? 'تم إلغاء تسجيل الدخول أو حُظرت النافذة المنبثقة. حاول مجدداً.'
+          : 'Sign-in was cancelled or pop-up blocked. Please try again.'
+      );
+    } finally {
+      setCloudAuthLoading(false);
+    }
+  }, []);
+
+  const handleCloudSignOut = useCallback(async () => {
+    await signOutFromGoogle();
+    setCloudError('');
+    showToast(
+      settingsRef.current.language === 'ar'
+        ? 'تم فصل حساب Google — بياناتك المحلية محفوظة على الجهاز'
+        : 'Google account disconnected — local data stays safe on this device',
+      'info'
+    );
+  }, [showToast]);
+
+  const handleCloudRestore = useCallback(async () => {
+    if (!cloudUser) return;
+    setCloudSyncing(true);
+    setCloudError('');
+    try {
+      const cloud = await fetchAllFromCloud(cloudUser.uid);
+      const nextSettings = cloud.settings || settingsRef.current;
+      await replaceAllData({
+        products: cloud.products,
+        sales: cloud.sales,
+        customers: cloud.customers,
+        settings: nextSettings,
+      });
+      setProducts(cloud.products);
+      setSales(cloud.sales);
+      setCustomers(cloud.customers);
+      setSettings(nextSettings);
+      clearCloudOutbox();
+      setCloudPendingCount(0);
+      setCloudLastSyncAt(Date.now());
+      showToast(
+        settingsRef.current.language === 'ar'
+          ? `تمت استعادة ${cloud.products.length} منتج و ${cloud.sales.length} فاتورة من السحابة`
+          : `Restored ${cloud.products.length} products and ${cloud.sales.length} invoices from cloud`,
+        'success'
+      );
+    } catch (err) {
+      console.error('Cloud restore failed:', err);
+      setCloudError(
+        settingsRef.current.language === 'ar'
+          ? 'تعذرت الاستعادة من السحابة. تحقق من الاتصال وحاول مجدداً.'
+          : 'Restore from cloud failed. Check connection and try again.'
+      );
+    } finally {
+      setCloudSyncing(false);
+    }
+  }, [cloudUser, showToast]);
+
+  const handleCloudPushAll = useCallback(async () => {
+    if (!cloudUser) return;
+    setCloudSyncing(true);
+    setCloudError('');
+    try {
+      const cloud = await fetchAllFromCloud(cloudUser.uid);
+      await pushItemsToCloud(cloudUser.uid, {
+        products: productsRef.current,
+        sales: salesRef.current,
+        customers: customersRef.current,
+        settings: settingsRef.current,
+        existingProductIds: new Set(cloud.products.map((p) => p.id)),
+        existingSaleIds: new Set(cloud.sales.map((s) => s.id)),
+        existingCustomerIds: new Set(cloud.customers.map((c) => c.id)),
+        hasExistingSettings: cloud.settings !== null,
+      });
+      clearCloudOutbox();
+      setCloudPendingCount(0);
+      setCloudLastSyncAt(Date.now());
+      showToast(
+        settingsRef.current.language === 'ar'
+          ? 'تم رفع جميع بيانات هذا الجهاز إلى حساب Google بنجاح'
+          : 'Uploaded all device data to Google Cloud',
+        'success'
+      );
+    } catch (err) {
+      console.error('Cloud upload failed:', err);
+      setCloudError(
+        settingsRef.current.language === 'ar'
+          ? 'تعذر رفع البيانات للسحابة. تحقق من الاتصال وحاول مجدداً.'
+          : 'Upload to cloud failed. Check connection and try again.'
+      );
+    } finally {
+      setCloudSyncing(false);
+    }
+  }, [cloudUser, showToast]);
+
+  const cloudSyncState: CloudSyncState = useMemo(() => {
+    if (!cloudUser) return 'signed_out';
+    if (cloudSyncing) return 'syncing';
+    if (!isOnline) return 'offline_pending';
+    if (cloudError) return 'error';
+    if (cloudPendingCount > 0) return 'offline_pending';
+    return 'synced';
+  }, [cloudUser, cloudSyncing, isOnline, cloudError, cloudPendingCount]);
 
   const lang = settings.language || 'ar';
   const t = STRINGS[lang];
@@ -351,6 +741,7 @@ export default function App() {
       }
 
       await saveProduct(savedProd);
+      queueCloudSync('upsert_product', savedProd.id);
       setProducts((prev) => {
         const exists = prev.some((p) => p.id === savedProd.id);
         if (exists) return prev.map((p) => (p.id === savedProd.id ? savedProd : p));
@@ -375,7 +766,7 @@ export default function App() {
       );
       return true;
     },
-    [lang, settings.exchangeRate, settings.soundEnabled, showToast]
+    [lang, queueCloudSync, settings.exchangeRate, settings.soundEnabled, showToast]
   );
 
   // Subscribe desktop to real-time SSE room
@@ -508,10 +899,14 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [loaded, isMobileMode, roomId, products]);
 
-  const updateSettings = useCallback((next: AppSettings) => {
-    setSettings(next);
-    void saveSettings(next);
-  }, []);
+  const updateSettings = useCallback(
+    (next: AppSettings) => {
+      setSettings(next);
+      void saveSettings(next);
+      queueCloudSync('upsert_settings', 'app', 1200);
+    },
+    [queueCloudSync]
+  );
 
   const toggleLanguage = useCallback(() => {
     const nextLang = (settings.language || 'ar') === 'ar' ? 'en' : 'ar';
@@ -872,6 +1267,7 @@ export default function App() {
           resolvedCustomerId = nextCustomer.id;
           resolvedCustomerName = nextCustomer.name;
           await saveCustomer(nextCustomer);
+          queueCloudSync('upsert_customer', nextCustomer.id);
           setCustomers((prev) => prev.map((c) => (c.id === nextCustomer.id ? nextCustomer : c)));
         } else {
           const cleanName = (payment.newCustomer?.name || '').trim() || (lang === 'ar' ? 'زبون' : 'Customer');
@@ -888,6 +1284,7 @@ export default function App() {
           resolvedCustomerId = nextCustomer.id;
           resolvedCustomerName = nextCustomer.name;
           await saveCustomer(nextCustomer);
+          queueCloudSync('upsert_customer', nextCustomer.id);
           setCustomers((prev) => [nextCustomer, ...prev]);
         }
       }
@@ -924,6 +1321,11 @@ export default function App() {
         cart.map((c) => ({ productId: c.productId, quantity: c.quantity }))
       );
 
+      queueCloudSync('create_sale', saleRecord.id);
+      for (const up of updatedProducts) {
+        queueCloudSync('upsert_product', up.id);
+      }
+
       const updatedMap = new Map(updatedProducts.map((p) => [p.id, p]));
       setProducts((prev) => prev.map((p) => updatedMap.get(p.id) || p));
       setSales((prev) => [saleRecord, ...prev]);
@@ -944,7 +1346,7 @@ export default function App() {
         'success'
       );
     },
-    [cart, customers, sales.length, settings, showToast, lang]
+    [cart, customers, sales.length, settings, showToast, lang, queueCloudSync]
   );
 
   const handleToggleQuickAccess = useCallback(
@@ -955,6 +1357,7 @@ export default function App() {
         updatedAt: Date.now(),
       };
       await saveProduct(next);
+      queueCloudSync('upsert_product', next.id);
       setProducts((prev) => prev.map((p) => (p.id === next.id ? next : p)));
       showToast(
         next.isQuickAccess
@@ -967,7 +1370,7 @@ export default function App() {
         'info'
       );
     },
-    [showToast, lang]
+    [queueCloudSync, showToast, lang]
   );
 
   const handleAddCustomer = useCallback(
@@ -984,6 +1387,7 @@ export default function App() {
         updatedAt: now,
       };
       await saveCustomer(customer);
+      queueCloudSync('upsert_customer', customer.id);
       setCustomers((prev) => [customer, ...prev]);
       showToast(
         lang === 'ar'
@@ -993,7 +1397,7 @@ export default function App() {
       );
       return customer;
     },
-    [showToast, lang]
+    [queueCloudSync, showToast, lang]
   );
 
   const handleRecordDebtPayment = useCallback(
@@ -1034,6 +1438,7 @@ export default function App() {
       };
 
       await saveCustomer(nextCustomer);
+      queueCloudSync('upsert_customer', nextCustomer.id);
       setCustomers((prev) => prev.map((c) => (c.id === nextCustomer.id ? nextCustomer : c)));
       showToast(
         lang === 'ar'
@@ -1042,7 +1447,7 @@ export default function App() {
         'success'
       );
     },
-    [customers, settings.exchangeRate, settings.lbpRounding, showToast, lang]
+    [customers, queueCloudSync, settings.exchangeRate, settings.lbpRounding, showToast, lang]
   );
 
   const handleAddManualDebt = useCallback(
@@ -1083,6 +1488,7 @@ export default function App() {
       };
 
       await saveCustomer(nextCustomer);
+      queueCloudSync('upsert_customer', nextCustomer.id);
       setCustomers((prev) => prev.map((c) => (c.id === nextCustomer.id ? nextCustomer : c)));
       showToast(
         lang === 'ar'
@@ -1091,21 +1497,23 @@ export default function App() {
         'info'
       );
     },
-    [customers, settings.exchangeRate, settings.lbpRounding, showToast, lang]
+    [customers, queueCloudSync, settings.exchangeRate, settings.lbpRounding, showToast, lang]
   );
 
   const handleDeleteCustomer = useCallback(
     async (customerId: string) => {
       await deleteCustomerById(customerId);
+      queueCloudSync('delete_customer', customerId);
       setCustomers((prev) => prev.filter((c) => c.id !== customerId));
       showToast(lang === 'ar' ? 'تم حذف حساب الزبون' : 'Customer account deleted', 'info');
     },
-    [showToast, lang]
+    [queueCloudSync, showToast, lang]
   );
 
   const handleSaveProduct = useCallback(
     async (product: Product, resolvedPendingScanId?: string) => {
       await saveProduct(product);
+      queueCloudSync('upsert_product', product.id);
       setProducts((prev) => {
         const exists = prev.some((p) => p.id === product.id);
         if (exists) return prev.map((p) => (p.id === product.id ? product : p));
@@ -1120,22 +1528,27 @@ export default function App() {
         'success'
       );
     },
-    [showToast, lang]
+    [queueCloudSync, showToast, lang]
   );
 
-  const handleAdjustStock = useCallback(async (product: Product, delta: number) => {
-    const next: Product = {
-      ...product,
-      stock: Math.max(0, product.stock + delta),
-      updatedAt: Date.now(),
-    };
-    await saveProduct(next);
-    setProducts((prev) => prev.map((p) => (p.id === next.id ? next : p)));
-  }, []);
+  const handleAdjustStock = useCallback(
+    async (product: Product, delta: number) => {
+      const next: Product = {
+        ...product,
+        stock: Math.max(0, product.stock + delta),
+        updatedAt: Date.now(),
+      };
+      await saveProduct(next);
+      queueCloudSync('upsert_product', next.id);
+      setProducts((prev) => prev.map((p) => (p.id === next.id ? next : p)));
+    },
+    [queueCloudSync]
+  );
 
   const handleConfirmDeleteProduct = useCallback(async () => {
     if (!deleteTarget) return;
     await deleteProductById(deleteTarget.id);
+    queueCloudSync('delete_product', deleteTarget.id);
     setProducts((prev) => prev.filter((p) => p.id !== deleteTarget.id));
     setCart((prev) => prev.filter((c) => c.productId !== deleteTarget.id));
     showToast(
@@ -1145,7 +1558,7 @@ export default function App() {
       'info'
     );
     setDeleteTarget(null);
-  }, [deleteTarget, showToast, lang]);
+  }, [deleteTarget, queueCloudSync, showToast, lang]);
 
   const handleSavePendingScan = useCallback(
     async (imageBase64: string, mimeType: string, note?: string) => {
@@ -1191,6 +1604,14 @@ export default function App() {
         setCustomers(data.customers || []);
         if (data.settings) setSettings({ ...DEFAULT_SETTINGS, ...data.settings });
         if (data.pendingScans) setPendingScans(data.pendingScans);
+        for (const p of data.products) enqueueSyncOp('upsert_product', p.id);
+        for (const s of data.sales) enqueueSyncOp('create_sale', s.id);
+        for (const c of data.customers || []) enqueueSyncOp('upsert_customer', c.id);
+        const queued = enqueueSyncOp('upsert_settings', 'app');
+        setCloudPendingCount(queued.length);
+        if (cloudUserRef.current && isOnlineRef.current) {
+          scheduleOutboxFlush(500);
+        }
         showToast(
           lang === 'ar'
             ? `تمت استعادة ${data.products.length} منتج و ${data.sales.length} فاتورة`
@@ -1208,7 +1629,7 @@ export default function App() {
         );
       }
     },
-    [showToast, lang]
+    [scheduleOutboxFlush, showToast, lang]
   );
 
   const handleExportExcel = useCallback(() => {
@@ -1225,6 +1646,11 @@ export default function App() {
         const incoming = await parseExcelProducts(file);
         const merged = await mergeImportedProducts(incoming);
         setProducts(merged);
+        for (const p of merged) enqueueSyncOp('upsert_product', p.id);
+        setCloudPendingCount(loadCloudOutbox().length);
+        if (cloudUserRef.current && isOnlineRef.current) {
+          scheduleOutboxFlush(500);
+        }
         showToast(
           lang === 'ar'
             ? `تم استيراد ودمج ${incoming.length} منتج من ملف Excel`
@@ -1242,7 +1668,7 @@ export default function App() {
         );
       }
     },
-    [showToast, lang]
+    [scheduleOutboxFlush, showToast, lang]
   );
 
   const handleResetAllData = useCallback(async () => {
@@ -1292,6 +1718,7 @@ export default function App() {
         updatedAt: Date.now(),
       };
       await saveProduct(next);
+      queueCloudSync('upsert_product', next.id);
       setProducts((prev) => prev.map((p) => (p.id === next.id ? next : p)));
       showToast(
         lang === 'ar'
@@ -1301,7 +1728,7 @@ export default function App() {
       );
       return next;
     },
-    [existingPlus, showToast, lang]
+    [existingPlus, queueCloudSync, showToast, lang]
   );
 
   const handleSaveProductBarcode = useCallback(
@@ -1313,6 +1740,7 @@ export default function App() {
         updatedAt: Date.now(),
       };
       await saveProduct(next);
+      queueCloudSync('upsert_product', next.id);
       setProducts((prev) => prev.map((p) => (p.id === next.id ? next : p)));
       showToast(
         lang === 'ar'
@@ -1321,7 +1749,7 @@ export default function App() {
         'success'
       );
     },
-    [showToast, lang]
+    [queueCloudSync, showToast, lang]
   );
 
   const handleUpdateLabelSettings = useCallback(
@@ -1407,6 +1835,9 @@ export default function App() {
           lowStockCount={lowStockCount}
           pendingScanCount={pendingScans.length}
           isOnline={isOnline}
+          cloudSyncState={cloudSyncState}
+          cloudPendingCount={cloudPendingCount}
+          cloudEmail={cloudUser?.email}
         />
       )}
 
@@ -1441,6 +1872,9 @@ export default function App() {
             mobileConnectedCount={syncPresence.mobileCount}
             lowStockCount={lowStockCount}
             completeTriggerCount={completeTriggerCount}
+            cloudSyncState={cloudSyncState}
+            cloudPendingCount={cloudPendingCount}
+            cloudEmail={cloudUser?.email}
           />
         )}
 
@@ -1553,6 +1987,19 @@ export default function App() {
             onAnalyzePendingScan={(scan) => openNewProductModal({ pendingScan: scan, openVision: true })}
             onDeletePendingScan={(id) => void handleDeletePendingScan(id)}
             onResetAllData={() => void handleResetAllData()}
+            cloudUser={cloudUser}
+            cloudAuthLoading={cloudAuthLoading}
+            cloudSyncState={cloudSyncState}
+            cloudPendingCount={cloudPendingCount}
+            cloudLastSyncAt={cloudLastSyncAt}
+            cloudError={cloudError}
+            onCloudSignIn={() => void handleCloudSignIn()}
+            onCloudSignOut={() => void handleCloudSignOut()}
+            onCloudSyncNow={() => {
+              if (cloudUser) void runSmartCloudSync(cloudUser, false);
+            }}
+            onCloudRestore={() => void handleCloudRestore()}
+            onCloudPushAll={() => void handleCloudPushAll()}
           />
         )}
       </main>

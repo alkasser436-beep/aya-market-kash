@@ -1,0 +1,189 @@
+{
+  "entities": {
+    "CloudSettings": {
+      "title": "CloudSettings",
+      "description": "Store configuration, currency exchange rate, and receipt/label preferences synced per Google account.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "language": { "type": "string", "enum": ["ar", "en"] },
+        "exchangeRate": { "type": "number" },
+        "storeName": { "type": "string", "maxLength": 160 },
+        "storePhone": { "type": "string", "maxLength": 60 },
+        "storeAddress": { "type": "string", "maxLength": 240 },
+        "receiptFooter": { "type": "string", "maxLength": 400 },
+        "paperSize": { "type": "string", "enum": ["80mm", "58mm", "A4", "A5"] },
+        "soundEnabled": { "type": "boolean" },
+        "theme": { "type": "string", "enum": ["light", "dark"] },
+        "autoPrintOnSale": { "type": "boolean" },
+        "lbpRounding": { "type": "number" },
+        "lowStockThreshold": { "type": "number" },
+        "labelSettings": { "type": "object" },
+        "updatedAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "language",
+        "exchangeRate",
+        "storeName",
+        "storePhone",
+        "storeAddress",
+        "receiptFooter",
+        "paperSize",
+        "soundEnabled",
+        "theme",
+        "autoPrintOnSale",
+        "lbpRounding",
+        "lowStockThreshold",
+        "labelSettings",
+        "updatedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CloudProduct": {
+      "title": "CloudProduct",
+      "description": "Inventory item (piece or weight-based scale item) scoped strictly to the owning Google account.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "barcode": { "type": "string", "maxLength": 80 },
+        "barcodeStatus": { "type": "string", "enum": ["verified", "pending_barcode", "generated"] },
+        "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "flavor": { "type": "string", "maxLength": 120 },
+        "size": { "type": "string", "maxLength": 120 },
+        "details": { "type": "string", "maxLength": 500 },
+        "category": { "type": "string", "maxLength": 120 },
+        "stock": { "type": "number" },
+        "costPrice": { "type": "number" },
+        "costCurrency": { "type": "string", "enum": ["USD", "LBP"] },
+        "salePrice": { "type": "number" },
+        "saleCurrency": { "type": "string", "enum": ["USD", "LBP"] },
+        "priceHistory": { "type": "array" },
+        "unitType": { "type": "string", "enum": ["piece", "weight"] },
+        "pluCode": { "type": "string", "maxLength": 20 },
+        "isQuickAccess": { "type": "boolean" },
+        "createdAtMs": { "type": "number" },
+        "updatedAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "id",
+        "barcode",
+        "name",
+        "flavor",
+        "size",
+        "category",
+        "stock",
+        "costPrice",
+        "costCurrency",
+        "salePrice",
+        "saleCurrency",
+        "createdAtMs",
+        "updatedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CloudSale": {
+      "title": "CloudSale",
+      "description": "Immutable completed POS invoice stored privately per Google account.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "invoiceNumber": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "items": { "type": "array" },
+        "itemCount": { "type": "number" },
+        "totalUsd": { "type": "number" },
+        "totalLbp": { "type": "number" },
+        "profitUsd": { "type": "number" },
+        "exchangeRate": { "type": "number" },
+        "paidUsd": { "type": "number" },
+        "paidLbp": { "type": "number" },
+        "totalPaidUsd": { "type": "number" },
+        "changeCurrency": { "type": "string", "enum": ["USD", "LBP"] },
+        "changeUsd": { "type": "number" },
+        "changeLbp": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["LBP", "USD", "WHISH", "DEBT"] },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "maxLength": 160 },
+        "createdAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "id",
+        "invoiceNumber",
+        "items",
+        "itemCount",
+        "totalUsd",
+        "totalLbp",
+        "profitUsd",
+        "exchangeRate",
+        "paidUsd",
+        "paidLbp",
+        "totalPaidUsd",
+        "changeCurrency",
+        "changeUsd",
+        "changeLbp",
+        "createdAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CloudCustomerDebt": {
+      "title": "CloudCustomerDebt",
+      "description": "Private customer debt account and ledger entries scoped strictly to the owning Google account.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 60 },
+        "note": { "type": "string", "maxLength": 500 },
+        "balanceUsd": { "type": "number" },
+        "entries": { "type": "array" },
+        "createdAtMs": { "type": "number" },
+        "updatedAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "id",
+        "name",
+        "balanceUsd",
+        "entries",
+        "createdAtMs",
+        "updatedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/CloudSettings" },
+      "description": "Private store settings synced for the authenticated Google user."
+    },
+    "/users/{userId}/products/{productId}": {
+      "schema": { "$ref": "#/entities/CloudProduct" },
+      "description": "Private inventory products synced for the authenticated Google user."
+    },
+    "/users/{userId}/sales/{saleId}": {
+      "schema": { "$ref": "#/entities/CloudSale" },
+      "description": "Private immutable POS sales invoices synced for the authenticated Google user."
+    },
+    "/users/{userId}/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/CloudCustomerDebt" },
+      "description": "Private customer debt ledgers (PII isolated strictly to owner) synced for the authenticated Google user."
+    }
+  }
+}

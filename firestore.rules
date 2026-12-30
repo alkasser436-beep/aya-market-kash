@@ -1,0 +1,300 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Hardened Global Primitives
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmail() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && isVerifiedEmail() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidCurrency(val) {
+      return val is string && (val == 'USD' || val == 'LBP');
+    }
+
+    function isValidNumber(val) {
+      return val is int || val is float;
+    }
+
+    function isValidLabelSettings(ls) {
+      return ls is map
+        && ls.keys().size() <= 20
+        && ls.keys().hasAll([
+          'widthCm', 'heightCm', 'marginMm', 'align', 'printMode',
+          'barcodeFormat', 'barcodeHeightPx', 'fontSizePt',
+          'showName', 'showFlavor', 'showPriceUsd', 'showPriceLbp',
+          'showBarcodeNumber', 'showStoreName', 'showBorderPreview'
+        ])
+        && ls.keys().hasOnly([
+          'widthCm', 'heightCm', 'marginMm', 'align', 'printMode',
+          'barcodeFormat', 'barcodeHeightPx', 'fontSizePt',
+          'showName', 'showFlavor', 'showPriceUsd', 'showPriceLbp',
+          'showBarcodeNumber', 'showStoreName', 'showBorderPreview'
+        ])
+        && isValidNumber(ls.widthCm) && ls.widthCm >= 1 && ls.widthCm <= 30
+        && isValidNumber(ls.heightCm) && ls.heightCm >= 1 && ls.heightCm <= 30
+        && isValidNumber(ls.marginMm) && ls.marginMm >= 0 && ls.marginMm <= 20
+        && (ls.align == 'center' || ls.align == 'right' || ls.align == 'left')
+        && (ls.printMode == 'thermal' || ls.printMode == 'a4-grid')
+        && (ls.barcodeFormat == 'EAN13' || ls.barcodeFormat == 'CODE128')
+        && isValidNumber(ls.barcodeHeightPx) && ls.barcodeHeightPx >= 10 && ls.barcodeHeightPx <= 200
+        && isValidNumber(ls.fontSizePt) && ls.fontSizePt >= 4 && ls.fontSizePt <= 36
+        && ls.showName is bool
+        && ls.showFlavor is bool
+        && ls.showPriceUsd is bool
+        && ls.showPriceLbp is bool
+        && ls.showBarcodeNumber is bool
+        && ls.showStoreName is bool
+        && ls.showBorderPreview is bool;
+    }
+
+    function isValidSettings(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'language', 'exchangeRate', 'storeName', 'storePhone',
+          'storeAddress', 'receiptFooter', 'paperSize', 'soundEnabled',
+          'theme', 'autoPrintOnSale', 'lbpRounding', 'lowStockThreshold',
+          'labelSettings', 'updatedAtMs', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'language', 'exchangeRate', 'storeName', 'storePhone',
+          'storeAddress', 'receiptFooter', 'paperSize', 'soundEnabled',
+          'theme', 'autoPrintOnSale', 'lbpRounding', 'lowStockThreshold',
+          'labelSettings', 'updatedAtMs', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && isValidId(data.ownerId) && data.ownerId == userId
+        && (data.language == 'ar' || data.language == 'en')
+        && isValidNumber(data.exchangeRate) && data.exchangeRate >= 1 && data.exchangeRate <= 100000000
+        && data.storeName is string && data.storeName.size() <= 160
+        && data.storePhone is string && data.storePhone.size() <= 60
+        && data.storeAddress is string && data.storeAddress.size() <= 240
+        && data.receiptFooter is string && data.receiptFooter.size() <= 400
+        && (data.paperSize == '80mm' || data.paperSize == '58mm' || data.paperSize == 'A4' || data.paperSize == 'A5')
+        && data.soundEnabled is bool
+        && (data.theme == 'light' || data.theme == 'dark')
+        && data.autoPrintOnSale is bool
+        && isValidNumber(data.lbpRounding) && data.lbpRounding >= 0 && data.lbpRounding <= 100000
+        && isValidNumber(data.lowStockThreshold) && data.lowStockThreshold >= 0 && data.lowStockThreshold <= 10000
+        && isValidLabelSettings(data.labelSettings)
+        && isValidNumber(data.updatedAtMs) && data.updatedAtMs >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProduct(data, userId, productId) {
+      return data.keys().hasAll([
+          'ownerId', 'id', 'barcode', 'name', 'flavor', 'size',
+          'category', 'stock', 'costPrice', 'costCurrency',
+          'salePrice', 'saleCurrency', 'createdAtMs', 'updatedAtMs',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'id', 'barcode', 'barcodeStatus', 'name', 'flavor',
+          'size', 'details', 'category', 'stock', 'costPrice', 'costCurrency',
+          'salePrice', 'saleCurrency', 'priceHistory', 'unitType',
+          'pluCode', 'isQuickAccess', 'createdAtMs', 'updatedAtMs',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && isValidId(data.ownerId) && data.ownerId == userId
+        && data.id is string && isValidId(data.id) && data.id == productId
+        && data.barcode is string && data.barcode.size() <= 80
+        && (!('barcodeStatus' in data) || (data.barcodeStatus == 'verified' || data.barcodeStatus == 'pending_barcode' || data.barcodeStatus == 'generated'))
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 200
+        && data.flavor is string && data.flavor.size() <= 120
+        && data.size is string && data.size.size() <= 120
+        && (!('details' in data) || (data.details is string && data.details.size() <= 500))
+        && data.category is string && data.category.size() <= 120
+        && isValidNumber(data.stock) && data.stock >= 0 && data.stock <= 10000000
+        && isValidNumber(data.costPrice) && data.costPrice >= 0 && data.costPrice <= 10000000000
+        && isValidCurrency(data.costCurrency)
+        && isValidNumber(data.salePrice) && data.salePrice >= 0 && data.salePrice <= 10000000000
+        && isValidCurrency(data.saleCurrency)
+        && (!('priceHistory' in data) || (data.priceHistory is list && data.priceHistory.size() <= 100 && (data.priceHistory.size() == 0 || data.priceHistory[0] is map)))
+        && (!('unitType' in data) || (data.unitType == 'piece' || data.unitType == 'weight'))
+        && (!('pluCode' in data) || (data.pluCode is string && data.pluCode.size() <= 20))
+        && (!('isQuickAccess' in data) || data.isQuickAccess is bool)
+        && isValidNumber(data.createdAtMs) && data.createdAtMs >= 0
+        && isValidNumber(data.updatedAtMs) && data.updatedAtMs >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSale(data, userId, saleId) {
+      return data.keys().hasAll([
+          'ownerId', 'id', 'invoiceNumber', 'items', 'itemCount',
+          'totalUsd', 'totalLbp', 'profitUsd', 'exchangeRate',
+          'paidUsd', 'paidLbp', 'totalPaidUsd', 'changeCurrency',
+          'changeUsd', 'changeLbp', 'createdAtMs', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'id', 'invoiceNumber', 'items', 'itemCount',
+          'totalUsd', 'totalLbp', 'profitUsd', 'exchangeRate',
+          'paidUsd', 'paidLbp', 'totalPaidUsd', 'changeCurrency',
+          'changeUsd', 'changeLbp', 'paymentMethod', 'customerId',
+          'customerName', 'createdAtMs', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && isValidId(data.ownerId) && data.ownerId == userId
+        && data.id is string && isValidId(data.id) && data.id == saleId
+        && data.invoiceNumber is string && data.invoiceNumber.size() >= 1 && data.invoiceNumber.size() <= 80
+        && data.items is list && data.items.size() <= 200 && (data.items.size() == 0 || data.items[0] is map)
+        && isValidNumber(data.itemCount) && data.itemCount >= 0
+        && isValidNumber(data.totalUsd) && data.totalUsd >= 0
+        && isValidNumber(data.totalLbp) && data.totalLbp >= 0
+        && isValidNumber(data.profitUsd)
+        && isValidNumber(data.exchangeRate) && data.exchangeRate >= 1
+        && isValidNumber(data.paidUsd) && data.paidUsd >= 0
+        && isValidNumber(data.paidLbp) && data.paidLbp >= 0
+        && isValidNumber(data.totalPaidUsd) && data.totalPaidUsd >= 0
+        && isValidCurrency(data.changeCurrency)
+        && isValidNumber(data.changeUsd) && data.changeUsd >= 0
+        && isValidNumber(data.changeLbp) && data.changeLbp >= 0
+        && (!('paymentMethod' in data) || (data.paymentMethod == 'LBP' || data.paymentMethod == 'USD' || data.paymentMethod == 'WHISH' || data.paymentMethod == 'DEBT'))
+        && (!('customerId' in data) || (data.customerId is string && isValidId(data.customerId)))
+        && (!('customerName' in data) || (data.customerName is string && data.customerName.size() <= 160))
+        && isValidNumber(data.createdAtMs) && data.createdAtMs >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCustomerDebt(data, userId, customerId) {
+      return data.keys().hasAll([
+          'ownerId', 'id', 'name', 'balanceUsd', 'entries',
+          'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'id', 'name', 'phone', 'note', 'balanceUsd',
+          'entries', 'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && isValidId(data.ownerId) && data.ownerId == userId
+        && data.id is string && isValidId(data.id) && data.id == customerId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 60))
+        && (!('note' in data) || (data.note is string && data.note.size() <= 500))
+        && isValidNumber(data.balanceUsd) && data.balanceUsd >= 0
+        && data.entries is list && data.entries.size() <= 500 && (data.entries.size() == 0 || data.entries[0] is map)
+        && isValidNumber(data.createdAtMs) && data.createdAtMs >= 0
+        && isValidNumber(data.updatedAtMs) && data.updatedAtMs >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Per-user isolated store settings
+    match /users/{userId}/settings/{settingId} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidId(settingId) && settingId == 'app';
+      allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidId(settingId)
+        && settingId == 'app'
+        && isValidSettings(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidId(settingId)
+        && settingId == 'app'
+        && isValidSettings(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'language', 'exchangeRate', 'storeName', 'storePhone',
+          'storeAddress', 'receiptFooter', 'paperSize', 'soundEnabled',
+          'theme', 'autoPrintOnSale', 'lbpRounding', 'lowStockThreshold',
+          'labelSettings', 'updatedAtMs', 'updatedAt'
+        ]);
+      allow delete: if isOwner(userId) && isValidId(userId) && isValidId(settingId) && settingId == 'app';
+    }
+
+    // Per-user isolated inventory products
+    match /users/{userId}/products/{productId} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidId(productId);
+      allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidId(productId)
+        && isValidProduct(incoming(), userId, productId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidId(productId)
+        && isValidProduct(incoming(), userId, productId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'barcode', 'barcodeStatus', 'name', 'flavor', 'size',
+          'details', 'category', 'stock', 'costPrice', 'costCurrency',
+          'salePrice', 'saleCurrency', 'priceHistory', 'unitType',
+          'pluCode', 'isQuickAccess', 'createdAtMs', 'updatedAtMs', 'updatedAt'
+        ]);
+      allow delete: if isOwner(userId) && isValidId(userId) && isValidId(productId);
+    }
+
+    // Per-user isolated immutable POS sales invoices
+    match /users/{userId}/sales/{saleId} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidId(saleId);
+      allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidId(saleId)
+        && isValidSale(incoming(), userId, saleId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if false;
+      allow delete: if isOwner(userId) && isValidId(userId) && isValidId(saleId);
+    }
+
+    // Per-user isolated customer debt accounts (PII restricted strictly to owner)
+    match /users/{userId}/customers/{customerId} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidId(customerId);
+      allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidId(customerId)
+        && isValidCustomerDebt(incoming(), userId, customerId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidId(customerId)
+        && isValidCustomerDebt(incoming(), userId, customerId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'phone', 'note', 'balanceUsd', 'entries',
+          'createdAtMs', 'updatedAtMs', 'updatedAt'
+        ]);
+      allow delete: if isOwner(userId) && isValidId(userId) && isValidId(customerId);
+    }
+  }
+}

@@ -1,8 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
+  Cloud,
+  CloudOff,
   DatabaseBackup,
   Globe,
+  Loader2,
   Moon,
   Pencil,
   Smartphone,
@@ -15,6 +18,7 @@ import {
 import type { AppSettings, AppView } from '../types';
 import { STRINGS } from '../i18n/translations';
 import { formatRate } from '../utils/currency';
+import type { CloudSyncState } from './CloudAccountCard';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface TopBarProps {
@@ -31,6 +35,9 @@ interface TopBarProps {
   lowStockCount: number;
   pendingScanCount: number;
   isOnline: boolean;
+  cloudSyncState: CloudSyncState;
+  cloudPendingCount: number;
+  cloudEmail?: string | null;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
@@ -47,6 +54,9 @@ export const TopBar: React.FC<TopBarProps> = ({
   lowStockCount,
   pendingScanCount,
   isOnline,
+  cloudSyncState,
+  cloudPendingCount,
+  cloudEmail,
 }) => {
   const lang = settings.language || 'ar';
   const t = STRINGS[lang];
@@ -142,6 +152,52 @@ export const TopBar: React.FC<TopBarProps> = ({
             <span>{t.localMode}</span>
           </span>
         )}
+
+        <button
+          type="button"
+          onClick={() => onViewChange('settings')}
+          className={`hidden md:flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            cloudSyncState === 'synced'
+              ? 'border-emerald-600/40 bg-emerald-600/10 text-emerald-800 dark:border-emerald-400/40 dark:bg-emerald-400/15 dark:text-emerald-300'
+              : cloudSyncState === 'offline_pending'
+              ? 'border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300'
+              : cloudSyncState === 'syncing'
+              ? 'border-teal-600/40 bg-teal-500/10 text-teal-800 dark:text-teal-300'
+              : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+          }`}
+          title={
+            cloudEmail
+              ? `${lang === 'ar' ? 'متصل بـ:' : 'Connected:'} ${cloudEmail}`
+              : lang === 'ar'
+              ? 'ربط حساب Google للمزامنة السحابية'
+              : 'Connect Google account for cloud sync'
+          }
+        >
+          {cloudSyncState === 'syncing' ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : cloudSyncState === 'synced' ? (
+            <Cloud className="h-3.5 w-3.5" />
+          ) : (
+            <CloudOff className="h-3.5 w-3.5" />
+          )}
+          <span className="hidden xl:inline">
+            {cloudSyncState === 'signed_out'
+              ? lang === 'ar'
+                ? 'ربط Google'
+                : 'Link Google'
+              : cloudSyncState === 'syncing'
+              ? lang === 'ar'
+                ? 'يزامن...'
+                : 'Syncing...'
+              : cloudSyncState === 'offline_pending'
+              ? lang === 'ar'
+                ? `انتظار (${cloudPendingCount})`
+                : `Queued (${cloudPendingCount})`
+              : lang === 'ar'
+              ? 'متزامن'
+              : 'Synced'}
+          </span>
+        </button>
 
         {/* Editable Daily Exchange Rate */}
         <div className="relative">

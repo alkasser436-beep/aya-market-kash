@@ -3,9 +3,12 @@ import {
   Banknote,
   BookOpen,
   Check,
+  Cloud,
+  CloudOff,
   DatabaseBackup,
   Globe,
   LayoutGrid,
+  Loader2,
   Menu,
   Minus,
   Moon,
@@ -45,6 +48,7 @@ import {
   toUsd,
 } from '../utils/currency';
 import { formatWeight, normalizePluCode, parseWeightBarcode, roundQty3 } from '../utils/barcode';
+import type { CloudSyncState } from './CloudAccountCard';
 
 interface PosViewProps {
   products: Product[];
@@ -81,6 +85,9 @@ interface PosViewProps {
   mobileConnectedCount: number;
   lowStockCount: number;
   completeTriggerCount: number;
+  cloudSyncState?: CloudSyncState;
+  cloudPendingCount?: number;
+  cloudEmail?: string | null;
 }
 
 export const PosView: React.FC<PosViewProps> = ({
@@ -109,6 +116,9 @@ export const PosView: React.FC<PosViewProps> = ({
   mobileConnectedCount,
   lowStockCount,
   completeTriggerCount,
+  cloudSyncState = 'signed_out',
+  cloudPendingCount = 0,
+  cloudEmail = null,
 }) => {
   const lang = settings.language || 'ar';
   const t = STRINGS[lang];
@@ -562,6 +572,38 @@ export const PosView: React.FC<PosViewProps> = ({
                         ({mobileConnectedCount})
                       </span>
                     )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onNavigate('settings');
+                    }}
+                    className="w-full px-4 py-2 text-start text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-between cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      {cloudSyncState === 'syncing' ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-teal-600 shrink-0" />
+                      ) : cloudSyncState === 'synced' ? (
+                        <Cloud className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+                      ) : (
+                        <CloudOff className="h-3.5 w-3.5 text-amber-600 shrink-0" />
+                      )}
+                      <span className="truncate">
+                        {cloudEmail
+                          ? lang === 'ar'
+                            ? cloudSyncState === 'offline_pending'
+                              ? `سحابة (${cloudPendingCount})`
+                              : 'سحابة متصلة'
+                            : cloudSyncState === 'offline_pending'
+                            ? `Cloud (${cloudPendingCount})`
+                            : 'Cloud synced'
+                          : lang === 'ar'
+                          ? 'ربط حساب Google'
+                          : 'Link Google account'}
+                      </span>
+                    </span>
                   </button>
 
                   <button
